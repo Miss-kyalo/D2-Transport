@@ -84,3 +84,17 @@ export function buildQuotePreview(jobCardId, payload) {
 export function inspectGarageImage(payload) {
     return request('post', '/ai/inspect-image', payload);
 }
+
+export async function uploadGaragePinImage(jobCardId, pinId, file) {
+    const formData = new FormData();
+    formData.append('image', file);
+    try {
+        const response = await api.post(
+            `${GARAGE_PATH}/job-cards/${jobCardId}/pins/${pinId}/image`,
+            formData
+        );
+        return response.data;
+    } catch (error) {
+        throw new Error(errorMessage(error, 'Garage image upload failed.'), { cause: error });
+    }
+}

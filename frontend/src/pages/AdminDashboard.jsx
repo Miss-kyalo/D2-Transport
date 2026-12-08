@@ -24,6 +24,7 @@ export default function AdminDashboard() {
     const [cargoDescription, setCargoDescription] = useState('');
     const [initialWeight, setInitialWeight] = useState('');
     const [distanceKm, setDistanceKm] = useState('');
+    const [distanceSource, setDistanceSource] = useState('');
     const [isSpotMarket, setIsSpotMarket] = useState(false);
 
     // Transshipment Modal State
@@ -41,6 +42,27 @@ export default function AdminDashboard() {
     const role = localStorage.getItem('role');
     const canManageTrucks = role === 'Admin' || role === 'FleetManager';
     const canDispatch = role === 'Admin';
+
+    const normalizeLocation = (value) => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const handleRouteLocationChange = (setter, value) => {
+        setter(value);
+        setDistanceKm('');
+        setDistanceSource('');
+    };
+    const suggestKnownRouteDistance = () => {
+        const from = normalizeLocation(origin);
+        const to = normalizeLocation(destination);
+        if (!from || !to) return;
+        const previousTrip = trips.find((trip) =>
+            normalizeLocation(trip.origin) === from &&
+            normalizeLocation(trip.destination) === to &&
+            Number(trip.distance_km) > 0
+        );
+        if (previousTrip) {
+            setDistanceKm(String(previousTrip.distance_km));
+            setDistanceSource(`Auto-filled from previous trip ${previousTrip.tracking_code}. Verify before dispatch.`);
+        }
+    };
 
     const [refreshKey, setRefreshKey] = useState(0);
     const fetchData = useCallback(() => setRefreshKey((k) => k + 1), []);
@@ -122,6 +144,7 @@ export default function AdminDashboard() {
             setCargoDescription('');
             setInitialWeight('');
             setDistanceKm('');
+            setDistanceSource('');
             setIsSpotMarket(false);
             fetchData();
         } catch (err) {
@@ -283,11 +306,11 @@ export default function AdminDashboard() {
                         <div style={{ display: 'flex', gap: '10px', marginBottom: '8px' }}>
                             <div style={{ flex: 1 }}>
                                 <label style={{ color: '#C8C5BC', fontSize: '0.85em' }}>Origin:</label>
-                                <input type="text" placeholder="e.g. Athi River" value={origin} onChange={(e) => setOrigin(e.target.value)} required style={{ width: '100%', padding: '8px', background: '#0E1A14', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' }} />
+                                <input type="text" placeholder="e.g. Athi River" value={origin} onChange={(e) => handleRouteLocationChange(setOrigin, e.target.value)} required style={{ width: '100%', padding: '8px', background: '#0E1A14', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' }} />
                             </div>
                             <div style={{ flex: 1 }}>
                                 <label style={{ color: '#C8C5BC', fontSize: '0.85em' }}>Destination:</label>
-                                <input type="text" placeholder="e.g. Kisumu Depot" value={destination} onChange={(e) => setDestination(e.target.value)} required style={{ width: '100%', padding: '8px', background: '#0E1A14', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' }} />
+                                <input type="text" placeholder="e.g. Kisumu Depot" value={destination} onChange={(e) => handleRouteLocationChange(setDestination, e.target.value)} required style={{ width: '100%', padding: '8px', background: '#0E1A14', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' }} />
                             </div>
                         </div>
 
@@ -304,16 +327,23 @@ export default function AdminDashboard() {
 
                         <div style={{ display: 'flex', gap: '10px', marginBottom: '12px', alignItems: 'center' }}>
                             <label style={{ flex: 1, color: '#C8C5BC', fontSize: '0.85em' }}>
-                                Distance (km):
+                                Route distance (km):
                                 <input
                                     type="number"
-                                    min="0"
+                                    min="0.1"
                                     step="0.1"
                                     value={distanceKm}
-                                    onChange={(e) => setDistanceKm(e.target.value)}
+                                    onFocus={suggestKnownRouteDistance}
+                                    onChange={(e) => {
+                                        setDistanceKm(e.target.value);
+                                        setDistanceSource('Manually entered');
+                                    }}
                                     required
                                     style={{ width: '100%', padding: '8px', marginTop: '4px', background: '#0E1A14', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' }}
                                 />
+                                <span style={{ display: 'block', marginTop: '4px', color: '#a3b899', fontSize: '0.8em' }}>
+                                    {distanceSource || 'Auto-fills from a previous identical route; otherwise enter the verified route distance.'}
+                                </span>
                             </label>
                             <label style={{ flex: 1, display: 'flex', gap: '8px', alignItems: 'center', color: '#C8C5BC', fontSize: '0.85em' }}>
                                 <input

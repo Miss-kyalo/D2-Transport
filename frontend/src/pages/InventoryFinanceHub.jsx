@@ -36,10 +36,12 @@ export default function InventoryFinanceHub() {
     const [pettyForm, setPettyForm] = useState({
         department_source: 'FLEET_TRANSPORT',
         purpose: '',
-        items_requested: '',
         amount_requested: 0,
         payment_channel: 'Openfloat'
     });
+    const [plannedPurchaseItems, setPlannedPurchaseItems] = useState([
+        { item_name: '', requested_quantity: '1', expected_unit_price: '' }
+    ]);
 
     const [bankForm, setBankForm] = useState({
         entry_date: new Date().toISOString().slice(0, 10),
@@ -141,9 +143,13 @@ export default function InventoryFinanceHub() {
         setError('');
         setMessage('');
         try {
-            const res = await api.post('/control/petty-cash', pettyForm);
+            const res = await api.post('/control/petty-cash', {
+                ...pettyForm,
+                purchase_items: plannedPurchaseItems
+            });
             setMessage(res.data.message);
-            setPettyForm({ department_source: 'FLEET_TRANSPORT', purpose: '', items_requested: '', amount_requested: 0, payment_channel: 'Openfloat' });
+            setPettyForm({ department_source: 'FLEET_TRANSPORT', purpose: '', amount_requested: 0, payment_channel: 'Openfloat' });
+            setPlannedPurchaseItems([{ item_name: '', requested_quantity: '1', expected_unit_price: '' }]);
             loadAll();
         } catch (err) {
             setError(err.response?.data?.error || 'Failed to request petty cash.');
@@ -155,6 +161,16 @@ export default function InventoryFinanceHub() {
         if (!etims) return;
         const bought = window.prompt('Items actually bought:', voucher.items_requested);
         const spent = window.prompt('Actual KES spent:', voucher.amount_disbursed || voucher.amount_requested);
+        const storeName = window.prompt('Store/supplier where purchased (optional):');
+        const unitPriceInput = storeName?.trim()
+            ? window.prompt('Price per item in KES for the store advisor (optional):')
+            : null;
+        const lifespanDaysInput = storeName?.trim() && unitPriceInput
+            ? window.prompt('Observed lifespan in days (optional):')
+            : null;
+        const lifespanKmInput = storeName?.trim() && unitPriceInput
+            ? window.prompt('Observed lifespan in km (optional):')
+            : null;
         const change = Math.max(0, Number(voucher.amount_disbursed || voucher.amount_requested) - Number(spent || 0));
 
         try {
@@ -165,6 +181,24 @@ export default function InventoryFinanceHub() {
                 etims_cu_invoice_no: etims
             });
             setMessage(res.data.message);
+            const unitPrice = Number(unitPriceInput);
+            if (bought?.trim() && storeName?.trim() && unitPriceInput?.trim() && Number.isFinite(unitPrice) && unitPrice > 0) {
+                const lifespanDays = Number(lifespanDaysInput);
+                const lifespanKm = Number(lifespanKmInput);
+                try {
+                    await api.post('/boss-controls/store-performance', {
+                        display_item_name: bought,
+                        store_name: storeName.trim(),
+                        unit_price: unitPrice,
+                        currency: 'KES',
+                        etims_ref: etims.trim(),
+                        observed_lifespan_days: lifespanDaysInput?.trim() && Number.isFinite(lifespanDays) && lifespanDays > 0 ? lifespanDays : null,
+                        observed_lifespan_km: lifespanKmInput?.trim() && Number.isFinite(lifespanKm) && lifespanKm > 0 ? lifespanKm : null
+                    });
+                } catch (advisorError) {
+                    setError(`Petty cash was settled, but the store advisor benchmark could not be saved: ${advisorError.response?.data?.error || 'Please try again from Boss Controls.'}`);
+                }
+            }
             loadAll();
         } catch (err) {
             setError(err.response?.data?.error || 'Failed to settle petty cash.');
@@ -371,9 +405,69 @@ export default function InventoryFinanceHub() {
                             <h3 style={{ marginTop: 0 }}>Petty Cash & Openfloat (eTIMS Enforced)</h3>
                             <form onSubmit={handleRequestPettyCash} style={{ display: 'grid', gap: '8px', marginBottom: '16px' }}>
                                 <input required placeholder="Purpose (e.g. Emergency Air Valve KDK 412M)" value={pettyForm.purpose} onChange={(e) => setPettyForm({ ...pettyForm, purpose: e.target.value })} style={{ padding: '8px' }} />
-                                <input required placeholder="Items to Buy" value={pettyForm.items_requested} onChange={(e) => setPettyForm({ ...pettyForm, items_requested: e.target.value })} style={{ padding: '8px' }} />
+                                <fieldset style={{ border: '1px solid #d6d3c9', borderRadius: '6px', padding: '10px', display: 'grid', gap: '8px' }}>
+                                    <legend>Planned purchase items</legend>
+                                    {plannedPurchaseItems.map((item, index) => (
+                                        <div key={index} style={{ display: 'grid', gridTemplateColumns: 'minmax(120px, 2fr) minmax(75px, 1fr) minmax(95px, 1fr) auto', gap: '6px' }}>
+                                            <input
+                                                required
+                                                aria-label={`Planned item ${index + 1} name`}
+                                                maxLength={140}
+                                                placeholder="Item"
+                                                value={item.item_name}
+                                                onChange={(event) => setPlannedPurchaseItems((current) => current.map((line, lineIndex) =>
+                                                    lineIndex === index ? { ...line, item_name: event.target.value } : line
+                                                ))}
+                                                style={{ padding: '8px', minWidth: 0 }}
+                                            />
+                                            <input
+                                                required
+                                                aria-label={`Planned item ${index + 1} quantity`}
+                                                type="number"
+                                                min="0.01"
+                                                step="0.01"
+                                                placeholder="Qty"
+                                                value={item.requested_quantity}
+                                                onChange={(event) => setPlannedPurchaseItems((current) => current.map((line, lineIndex) =>
+                                                    lineIndex === index ? { ...line, requested_quantity: event.target.value } : line
+                                                ))}
+                                                style={{ padding: '8px', minWidth: 0 }}
+                                            />
+                                            <input
+                                                aria-label={`Planned item ${index + 1} expected unit price`}
+                                                type="number"
+                                                min="0"
+                                                step="0.01"
+                                                placeholder="Est. unit price"
+                                                value={item.expected_unit_price}
+                                                onChange={(event) => setPlannedPurchaseItems((current) => current.map((line, lineIndex) =>
+                                                    lineIndex === index ? { ...line, expected_unit_price: event.target.value } : line
+                                                ))}
+                                                style={{ padding: '8px', minWidth: 0 }}
+                                            />
+                                            <button
+                                                type="button"
+                                                aria-label={`Remove planned item ${index + 1}`}
+                                                disabled={plannedPurchaseItems.length === 1}
+                                                onClick={() => setPlannedPurchaseItems((current) => current.filter((_, lineIndex) => lineIndex !== index))}
+                                            >
+                                                Remove
+                                            </button>
+                                        </div>
+                                    ))}
+                                    <button
+                                        type="button"
+                                        disabled={plannedPurchaseItems.length >= 50}
+                                        onClick={() => setPlannedPurchaseItems((current) => [
+                                            ...current,
+                                            { item_name: '', requested_quantity: '1', expected_unit_price: '' }
+                                        ])}
+                                    >
+                                        Add planned item
+                                    </button>
+                                </fieldset>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                                    <input type="number" required placeholder="Amount Requested (KES)" value={pettyForm.amount_requested} onChange={(e) => setPettyForm({ ...pettyForm, amount_requested: e.target.value })} style={{ padding: '8px' }} />
+                                    <input type="number" min="0.01" step="0.01" required placeholder="Amount Requested (KES)" value={pettyForm.amount_requested} onChange={(e) => setPettyForm({ ...pettyForm, amount_requested: e.target.value })} style={{ padding: '8px' }} />
                                     <select value={pettyForm.payment_channel} onChange={(e) => setPettyForm({ ...pettyForm, payment_channel: e.target.value })} style={{ padding: '8px' }}>
                                         <option value="Openfloat">Openfloat</option>
                                         <option value="M-Pesa Till/Paybill">M-Pesa Till/Paybill</option>

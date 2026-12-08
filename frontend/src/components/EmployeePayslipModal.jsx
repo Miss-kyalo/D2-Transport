@@ -256,10 +256,13 @@ export default function EmployeePayslipModal({ userId, selectedMonth, onClose, s
                                     >
                                         <div>
                                             <div style={{ fontSize: '11px', color: '#a3b899', textTransform: 'uppercase' }}>
-                                                Net Pay Payable to Employee
+                                                Net Paid Through Bank
                                             </div>
                                             <div style={{ fontSize: '22px', fontWeight: 800 }}>
                                                 KES {Number(monthRecord.net_pay).toLocaleString()}
+                                            </div>
+                                            <div style={{ marginTop: 4, fontSize: '11px', color: '#d8e2dc' }}>
+                                                Gross pay less statutory deductions and salary advance.
                                             </div>
                                         </div>
                                         <div style={{ fontSize: '12px', textAlign: 'right', color: '#d8e2dc' }}>

@@ -1,9 +1,11 @@
 ALTER TABLE garage_work_orders
+    ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     ADD COLUMN IF NOT EXISTS work_started_at TIMESTAMP,
     ADD COLUMN IF NOT EXISTS idle_minutes INTEGER DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS driver_pre_arrival_alerts (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     truck_id INTEGER REFERENCES trucks(id) ON DELETE CASCADE,
     driver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     current_odometer NUMERIC(12, 1) NOT NULL,
@@ -19,6 +21,7 @@ CREATE TABLE IF NOT EXISTS driver_pre_arrival_alerts (
 
 CREATE TABLE IF NOT EXISTS inventory_items (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     sku VARCHAR(40) UNIQUE NOT NULL,
     item_name VARCHAR(120) NOT NULL,
     category VARCHAR(50) NOT NULL,
@@ -33,6 +36,7 @@ CREATE TABLE IF NOT EXISTS inventory_items (
 
 CREATE TABLE IF NOT EXISTS inventory_movements (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE RESTRICT,
     movement_type VARCHAR(25) NOT NULL,
     quantity NUMERIC(12, 2) NOT NULL,
@@ -51,6 +55,7 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
 
 CREATE TABLE IF NOT EXISTS daily_fleet_mileage (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     log_date DATE NOT NULL DEFAULT CURRENT_DATE,
     truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE,
     opening_km NUMERIC(12, 1) NOT NULL,
@@ -60,11 +65,12 @@ CREATE TABLE IF NOT EXISTS daily_fleet_mileage (
     yard_status VARCHAR(30) DEFAULT 'On Corridor',
     recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (log_date, truck_id)
+    UNIQUE (tenant_id, log_date, truck_id)
 );
 
 CREATE TABLE IF NOT EXISTS fuel_reconciliations (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     fuel_date DATE NOT NULL,
     truck_id INTEGER NOT NULL REFERENCES trucks(id) ON DELETE CASCADE,
     trip_id INTEGER REFERENCES trips(id) ON DELETE SET NULL,
@@ -85,6 +91,7 @@ CREATE TABLE IF NOT EXISTS fuel_reconciliations (
 
 CREATE TABLE IF NOT EXISTS petty_cash_vouchers (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     voucher_no VARCHAR(40) UNIQUE NOT NULL,
     requested_by INTEGER NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     department_source VARCHAR(30) NOT NULL DEFAULT 'FLEET_TRANSPORT',
@@ -108,6 +115,7 @@ CREATE TABLE IF NOT EXISTS petty_cash_vouchers (
 
 CREATE TABLE IF NOT EXISTS bank_ledger_entries (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     entry_date DATE NOT NULL DEFAULT CURRENT_DATE,
     account_name VARCHAR(80) NOT NULL,
     bank_reference VARCHAR(80) UNIQUE NOT NULL,
@@ -121,3 +129,18 @@ CREATE TABLE IF NOT EXISTS bank_ledger_entries (
     reconciled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE driver_pre_arrival_alerts ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE inventory_movements ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE daily_fleet_mileage ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE fuel_reconciliations ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE petty_cash_vouchers ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE bank_ledger_entries ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+
+CREATE INDEX IF NOT EXISTS idx_pre_arrival_tenant_status ON driver_pre_arrival_alerts(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_inventory_movements_tenant_item ON inventory_movements(tenant_id, item_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_mileage_tenant_date ON daily_fleet_mileage(tenant_id, log_date DESC);
+CREATE INDEX IF NOT EXISTS idx_fuel_reconciliations_tenant_date ON fuel_reconciliations(tenant_id, fuel_date DESC);
+CREATE INDEX IF NOT EXISTS idx_petty_cash_vouchers_tenant_status ON petty_cash_vouchers(tenant_id, status);
+CREATE INDEX IF NOT EXISTS idx_bank_ledger_tenant_date ON bank_ledger_entries(tenant_id, entry_date DESC);

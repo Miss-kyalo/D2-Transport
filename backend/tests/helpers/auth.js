@@ -13,9 +13,16 @@ function mockSessions() {
         }
         return originalQuery.call(pool, sql, values, ...rest);
     };
-    return (id, role, username = role) => {
+    return (id, role, username = role, attributes = {}) => {
         const sid = randomUUID();
-        sessions.set(sid, { id, role, username, company_name: null });
+        sessions.set(sid, {
+            id,
+            role,
+            username,
+            company_name: null,
+            tenant_id: 'default_tenant',
+            ...attributes
+        });
         return jwt.sign({ id, sid }, process.env.JWT_SECRET);
     };
 }

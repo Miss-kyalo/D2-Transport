@@ -69,7 +69,9 @@ export default function EirPrintModal({ receipt, onClose }) {
                             CONTAINER DEPOT & FREIGHT CORRIDOR • ATHI RIVER, KENYA
                         </div>
                         <h2 style={{ margin: '2px 0 4px', fontSize: '21px' }}>
-                            EQUIPMENT INTERCHANGE RECEIPT (EIR)
+                            {receipt.movement_type === 'GATE_OUT'
+                                ? 'GATE-OUT RELEASE & EQUIPMENT INTERCHANGE RECEIPT'
+                                : 'GATE-IN EQUIPMENT INTERCHANGE RECEIPT'}
                         </h2>
                         <div style={{ fontSize: '12px', color: '#475569' }}>
                             EIR Ref: <strong>{receipt.eir_reference || 'N/A'}</strong> • Movement:{' '}
@@ -132,6 +134,16 @@ export default function EirPrintModal({ receipt, onClose }) {
                     {receipt.iicl_defect_notes && (
                         <div style={{ marginTop: '6px', fontSize: '12px', color: '#0f172a' }}>
                             <strong>IICL Structural / Defect Remarks:</strong> {receipt.iicl_defect_notes}
+                        </div>
+                    )}
+                    {receipt.iicl_damage_codes && (
+                        <div style={{ marginTop: '6px', fontSize: '12px', color: '#0f172a' }}>
+                            <strong>IICL Damage Codes:</strong> {receipt.iicl_damage_codes}
+                        </div>
+                    )}
+                    {receipt.inspection_notes && (
+                        <div style={{ marginTop: '6px', fontSize: '12px', color: '#0f172a' }}>
+                            <strong>Gate / Inspection Notes:</strong> {receipt.inspection_notes}
                         </div>
                     )}
                 </div>

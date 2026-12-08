@@ -23,6 +23,10 @@ const GarageWorkbenchPage = lazy(() => import('./pages/GarageWorkbenchPage'));
 const PrincipalPortal = lazy(() => import('./pages/PrincipalPortal'));
 const ControlHub = lazy(() => import('./pages/ControlHub'));
 const MyPayslips = lazy(() => import('./pages/MyPayslips'));
+const BossControlSuite = lazy(() => import('./pages/BossControlSuite'));
+const AccountReceivablePayable = lazy(() => import('./pages/AccountReceivablePayable'));
+const SocialsHub = lazy(() => import('./pages/SocialsHub'));
+const ForensicAuditReport = lazy(() => import('./pages/ForensicAuditReport'));
 
 class PageErrorBoundary extends Component {
     state = { failed: false };
@@ -75,6 +79,8 @@ export default function App() {
                 <Route path="/payroll" element={<ProtectedRoute allowedRole={['PayrollAccountant', 'Boss']}><HrPayrollAuditSuite /></ProtectedRoute>} />
                 <Route path="/my-payslips" element={<ProtectedRoute allowedRole={STAFF_ROLES}><MyPayslips /></ProtectedRoute>} />
                 <Route path="/control" element={<ProtectedRoute allowedRole={['Admin', 'FleetManager', 'Dispatcher', 'Storekeeper', 'Accounts_Payable', 'Accounts_Receivable', 'PayrollAccountant', 'Boss']}><ControlHub /></ProtectedRoute>} />
+                <Route path="/boss-controls" element={<ProtectedRoute><BossControlSuite /></ProtectedRoute>} />
+                <Route path="/accounts-payable" element={<ProtectedRoute allowedRole={['Admin', 'Accounts_Payable']}><AccountReceivablePayable /></ProtectedRoute>} />
                 <Route path="/hr/leave" element={<ProtectedRoute allowedRole="HR"><HrLeaveManagement /></ProtectedRoute>} />
 
                 <Route
@@ -126,9 +132,9 @@ export default function App() {
                     }
                 />
 
-                <Route path="*" element={<Navigate to="/" replace />} />
                 <Route path="/socials" element={<ProtectedRoute><SocialsHub /></ProtectedRoute>} />
-<Route path="/audit" element={<ProtectedRoute allowedRole="Admin"><ForensicAuditReport /></ProtectedRoute>} />
+                <Route path="/audit" element={<ProtectedRoute allowedRole="Admin"><ForensicAuditReport /></ProtectedRoute>} />
+                <Route path="*" element={<Navigate to="/" replace />} />
            
             </Routes>
             </Suspense>

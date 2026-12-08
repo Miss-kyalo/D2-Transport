@@ -13,6 +13,7 @@ const NEXT_STATUSES = {
 
 export default function JobCardStorePanel({
   jobStatus,
+  diagnosisPins = [],
   onReserve,
   onIssue,
   onReturnCore,
@@ -23,6 +24,7 @@ export default function JobCardStorePanel({
   const [inventoryError, setInventoryError] = useState('');
   const [qty, setQty] = useState('1');
   const [batchPhotoUrl, setBatchPhotoUrl] = useState('');
+  const [inspectionPinId, setInspectionPinId] = useState('');
   const availableStatuses = NEXT_STATUSES[jobStatus] || [];
   const [selectedStatus, setSelectedStatus] = useState('');
   const nextStatus = availableStatuses.includes(selectedStatus)
@@ -32,6 +34,7 @@ export default function JobCardStorePanel({
   const numericItemId = Number(itemId);
   const numericQty = Number(qty);
   const canIssue = ['Admin', 'Storekeeper'].includes(localStorage.getItem('role'));
+  const canIssuePart = canIssue && jobStatus === 'IN_REPAIR' && Boolean(inspectionPinId);
 
   useEffect(() => {
     let active = true;
@@ -79,6 +82,31 @@ export default function JobCardStorePanel({
       </div>
 
       <label className="block text-xs space-y-1">
+        <span className="text-slate-400">Required 3D diagnosis validation</span>
+        <select
+          required
+          value={inspectionPinId}
+          onChange={(e) => setInspectionPinId(e.target.value)}
+          className="w-full rounded bg-slate-800 px-3 py-2 text-sm text-white border border-slate-700"
+        >
+          <option value="">Select a diagnosis validation</option>
+          {diagnosisPins.map((pin) => (
+            <option key={pin.id} value={pin.id}>
+              #{pin.id} · {pin.mesh_zone} · {pin.severity}{pin.notes ? ` · ${pin.notes}` : ''}
+            </option>
+          ))}
+        </select>
+        {diagnosisPins.length === 0 && (
+          <span role="alert" className="block text-amber-300">
+            Add a 3D diagnosis pin to this job card before issuing any parts.
+          </span>
+        )}
+        {jobStatus !== 'IN_REPAIR' && (
+          <span className="block text-amber-300">Move the approved job card to IN_REPAIR before issuing parts.</span>
+        )}
+      </label>
+
+      <label className="block text-xs space-y-1">
         <span className="text-slate-400">Batch Photo URL (Optional)</span>
         <input
           type="text"
@@ -99,12 +127,13 @@ export default function JobCardStorePanel({
         </button>
         <button
           type="button"
-          disabled={!canIssue || !itemId}
+          disabled={!canIssuePart || !itemId}
           onClick={() =>
             onIssue({
               item_id: numericItemId,
               qty: numericQty,
               batch_photo_url: batchPhotoUrl || null,
+              inspection_pin_id: Number(inspectionPinId),
             })
           }
           className="rounded bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"

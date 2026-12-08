@@ -1,5 +1,5 @@
--- 1. Extend Users with Kenyan Statutory & Driver Profile Fields
 ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     ADD COLUMN IF NOT EXISTS national_id VARCHAR(30),
     ADD COLUMN IF NOT EXISTS kra_pin VARCHAR(20),
     ADD COLUMN IF NOT EXISTS nssf_number VARCHAR(30),
@@ -17,9 +17,9 @@ ALTER TABLE users
     ADD COLUMN IF NOT EXISTS bank_name VARCHAR(80),
     ADD COLUMN IF NOT EXISTS bank_account VARCHAR(50);
 
--- 2. Leave & Off-Day Request & Counter Ledger
 CREATE TABLE IF NOT EXISTS leave_off_requests (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     request_type VARCHAR(30) NOT NULL, -- ANNUAL_LEAVE, OFF_DAY_ENCASH, OFF_DAY_TAKE, SICK_LEAVE
     start_date DATE NOT NULL,
@@ -32,9 +32,9 @@ CREATE TABLE IF NOT EXISTS leave_off_requests (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- 3. KRA & Labour-Proof Monthly Payroll Runs
 CREATE TABLE IF NOT EXISTS payroll_records (
     id SERIAL PRIMARY KEY,
+    tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     payroll_month VARCHAR(7) NOT NULL, -- YYYY-MM
     basic_pay NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
@@ -58,11 +58,17 @@ CREATE TABLE IF NOT EXISTS payroll_records (
     driver_signature_text VARCHAR(120),
     signed_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (user_id, payroll_month)
+    UNIQUE (tenant_id, user_id, payroll_month)
 );
 
--- 4. Public QR Verification Token on Trips
+ALTER TABLE leave_off_requests ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+ALTER TABLE payroll_records ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant';
+
 ALTER TABLE trips
+    ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(100) NOT NULL DEFAULT 'default_tenant',
     ADD COLUMN IF NOT EXISTS qr_token VARCHAR(64) UNIQUE;
 
 ALTER TYPE user_role ADD VALUE IF NOT EXISTS 'PayrollAccountant';
+
+CREATE INDEX IF NOT EXISTS idx_leave_off_requests_tenant_user ON leave_off_requests(tenant_id, user_id, status);
+CREATE INDEX IF NOT EXISTS idx_payroll_records_tenant_month ON payroll_records(tenant_id, payroll_month);

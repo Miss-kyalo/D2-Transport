@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { migrations, migrate } = require('../migrate');
 
 function fakePool({ preapplied = new Map() } = {}) {
@@ -30,6 +32,13 @@ function fakePool({ preapplied = new Map() } = {}) {
     };
 }
 
+test('every migration file is registered with the runner', () => {
+    const migrationDirectory = path.join(__dirname, '..', 'migrations');
+    const files = fs.readdirSync(migrationDirectory).filter((file) => file.endsWith('.sql')).sort();
+    const registered = migrations.map(([filename]) => filename).sort();
+    assert.deepEqual(registered, files);
+});
+
 test('migrations are applied once under one advisory lock and checksummed', async () => {
     const originalNodeEnv = process.env.NODE_ENV;
     const originalRole = process.env.APP_DB_USER;
@@ -50,6 +59,30 @@ test('migrations are applied once under one advisory lock and checksummed', asyn
         const secondRun = fakePool({ preapplied: database.applied });
         await migrate(secondRun);
         assert.equal(secondRun.calls.filter(({ sql }) => sql === 'BEGIN').length, 0);
+    } finally {
+        if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = originalNodeEnv;
+        if (originalRole === undefined) delete process.env.APP_DB_USER;
+        else process.env.APP_DB_USER = originalRole;
+        if (originalPassword === undefined) delete process.env.APP_DB_PASSWORD;
+        else process.env.APP_DB_PASSWORD = originalPassword;
+    }
+});
+
+test('runner accepts only the pinned historical checksum for a known applied migration', async () => {
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalRole = process.env.APP_DB_USER;
+    const originalPassword = process.env.APP_DB_PASSWORD;
+    process.env.NODE_ENV = 'test';
+    delete process.env.APP_DB_USER;
+    delete process.env.APP_DB_PASSWORD;
+    const historicalChecksum = '2cd5b3d1ded981a0149b76ad90c26e0e61d09427922e4ed3d075683c2a18c975';
+    const filename = '005_depot_compliance.sql';
+    const database = fakePool({ preapplied: new Map([[filename, historicalChecksum]]) });
+    try {
+        await migrate(database);
+        assert.equal(database.applied.get(filename), historicalChecksum);
+        assert.ok(database.calls.some(({ sql }) => sql === 'BEGIN'));
     } finally {
         if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = originalNodeEnv;

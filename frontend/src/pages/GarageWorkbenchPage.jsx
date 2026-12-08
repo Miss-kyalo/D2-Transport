@@ -10,8 +10,10 @@ import {
     issueJobPart,
     reserveJobPart,
     returnJobCore,
-    updateJobStatus
+    updateJobStatus,
+    uploadGaragePinImage
 } from '../lib/garageApi';
+import { fetchPrivateDocument } from '../lib/downloadDocument';
 import { flushOfflineQueue } from '../lib/offlineQueue';
 import './GarageWorkbenchPage.css';
 
@@ -27,6 +29,12 @@ function readImageAsDataUrl(file) {
         reader.onerror = () => reject(new Error('Could not read the selected image.'));
         reader.readAsDataURL(file);
     });
+}
+
+function formatInspectionValue(value) {
+    if (Array.isArray(value)) return value.length ? value.join(', ') : 'None identified';
+    if (value === null || value === undefined || value === '') return '—';
+    return String(value);
 }
 
 export default function GarageWorkbenchPage() {
@@ -56,6 +64,8 @@ function LegacyGarageWorkbench() {
     const [aiMode, setAiMode] = useState('FAULT_CODE');
     const [aiResult, setAiResult] = useState(null);
     const [aiBusy, setAiBusy] = useState(false);
+    const [imageUploading, setImageUploading] = useState(false);
+    const [loadedPinImage, setLoadedPinImage] = useState(null);
     const [feedback, setFeedback] = useState('');
     const canvasRef = useRef(null);
     const numericJobId = Number(jobCardId);
@@ -223,6 +233,57 @@ function LegacyGarageWorkbench() {
         }
     };
 
+    useEffect(() => {
+        if (!selectedPin?.media_url) return undefined;
+        let active = true;
+        let objectUrl = null;
+        fetchPrivateDocument(selectedPin.media_url)
+            .then((response) => {
+                objectUrl = URL.createObjectURL(response.data);
+                if (!active) {
+                    URL.revokeObjectURL(objectUrl);
+                    return;
+                }
+                setLoadedPinImage({ pinId: selectedPin.id, objectUrl });
+            })
+            .catch((error) => {
+                if (active) setFeedback(`Could not load the attached garage image: ${error.message}`);
+            });
+        return () => {
+            active = false;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [selectedPin?.id, selectedPin?.media_url]);
+
+    const handleGaragePinImageUpload = async (event) => {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (!file) return;
+        if (!selectedPin || Number(selectedPin.job_card_id) !== numericJobId) {
+            setFeedback('Select a 3D inspection pin on the current job card before uploading an image.');
+            return;
+        }
+        if (
+            !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ||
+            file.size > 6 * 1024 * 1024
+        ) {
+            setFeedback('Choose a JPEG, PNG, or WebP image no larger than 6 MB.');
+            return;
+        }
+
+        setImageUploading(true);
+        try {
+            const result = await uploadGaragePinImage(numericJobId, selectedPin.id, file);
+            setPins((current) => current.map((pin) => pin.id === result.pin.id ? result.pin : pin));
+            setSelectedPin(result.pin);
+            setFeedback(result.message);
+        } catch (error) {
+            setFeedback(error.message);
+        } finally {
+            setImageUploading(false);
+        }
+    };
+
     return (
         <main className="garage-workbench min-h-screen bg-slate-950 p-4 text-slate-100 md:p-6">
             <header className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
@@ -355,7 +416,7 @@ function LegacyGarageWorkbench() {
                     </Suspense>
 
                     {selectedPin && (
-                        <div className="space-y-1 rounded-lg border border-slate-800 bg-slate-900 p-3 text-sm">
+                        <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-900 p-3 text-sm">
                             <h2 className="font-semibold text-white">
                                 Pin #{selectedPin.id}: {selectedPin.mesh_zone} ({selectedPin.severity})
                             </h2>
@@ -363,6 +424,33 @@ function LegacyGarageWorkbench() {
                                 {selectedPin.stage} · {selectedPin.vehicle_role}
                             </p>
                             <p>{selectedPin.notes}</p>
+                            <label className="block text-xs text-slate-300">
+                                Attach diagnostic or part image (JPEG, PNG, WebP; up to 6 MB)
+                                <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    onChange={handleGaragePinImageUpload}
+                                    disabled={imageUploading}
+                                    className="mt-2 block w-full text-sm text-slate-300 file:mr-3 file:rounded file:border-0 file:bg-emerald-700 file:px-3 file:py-2 file:font-semibold file:text-white"
+                                />
+                            </label>
+                            {imageUploading && <p role="status">Uploading inspection image...</p>}
+                            {selectedPin.media_url && loadedPinImage?.pinId === selectedPin.id && (
+                                <figure className="space-y-2">
+                                    <img
+                                        src={loadedPinImage.objectUrl}
+                                        alt={`Inspection evidence for pin ${selectedPin.id}`}
+                                        className="max-h-72 w-full rounded object-contain"
+                                    />
+                                    <a
+                                        href={loadedPinImage.objectUrl}
+                                        download={`garage-job-${jobCardId}-pin-${selectedPin.id}`}
+                                        className="font-semibold text-emerald-400 hover:text-emerald-300"
+                                    >
+                                        Download attached image
+                                    </a>
+                                </figure>
+                            )}
                         </div>
                     )}
 
@@ -389,7 +477,9 @@ function LegacyGarageWorkbench() {
 
                 <aside className="space-y-4" aria-label="Job card and stock actions">
                     <JobCardStorePanel
+                        key={jobCardId}
                         jobStatus={jobCard?.status}
+                        diagnosisPins={pins.filter((pin) => pin.stage === 'DIAGNOSIS' && pin.created_by)}
                         onReserve={(payload) =>
                             runAction(
                                 () => reserveJobPart(numericJobId, payload),
@@ -452,9 +542,18 @@ function LegacyGarageWorkbench() {
                         {aiBusy && <p className="text-sm text-emerald-300">Analyzing image...</p>}
                         {aiResult && (
                             <div className="space-y-2 border-t border-slate-700 pt-3">
-                                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-3 text-xs text-slate-200">
-                                    {JSON.stringify(aiResult.extraction, null, 2)}
-                                </pre>
+                                <div className="grid gap-2 sm:grid-cols-2">
+                                    {Object.entries(aiResult.extraction || {}).map(([key, value]) => (
+                                        <div key={key} className="rounded border border-slate-700 bg-slate-950 p-3">
+                                            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                                                {key.replaceAll('_', ' ')}
+                                            </div>
+                                            <div className="mt-1 break-words text-xs text-slate-100">
+                                                {formatInspectionValue(value)}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
                                 {aiResult.matched_inventory?.length > 0 && (
                                     <ul className="space-y-1 text-xs text-slate-300">
                                         {aiResult.matched_inventory.map((item) => (
@@ -467,7 +566,7 @@ function LegacyGarageWorkbench() {
                             </div>
                         )}
                     </section>
-                    <QuotePreviewModal quote={quote} onClose={() => setQuote(null)} />
+                    <QuotePreviewModal quote={quote} analysis={aiResult} onClose={() => setQuote(null)} />
                 </aside>
             </div>
         </main>

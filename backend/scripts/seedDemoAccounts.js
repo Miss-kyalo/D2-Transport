@@ -1,5 +1,8 @@
 const bcrypt = require('bcrypt');
 const pool = require('../config/db');
+const { writeAuditLog } = require('../middleware/domainAccessMiddleware');
+
+const TENANT_ID = process.env.DEMO_TENANT_ID || process.env.TEST_TENANT_ID || 'default_tenant';
 
 const demoAccounts = [
     { username: 'demo_admin', role: 'Admin' },
@@ -33,17 +36,19 @@ async function seedDemoAccounts() {
             const email = `${account.username}@demo.d2transport.local`;
             const result = await client.query(
                 `INSERT INTO users (
-                    username, email, password_hash, role, company_name, onboarding_status
-                 ) VALUES ($1, $2, $3, $4, $5, 'Active')
-                 ON CONFLICT (username) DO UPDATE SET
+                    tenant_id, username, email, password_hash, role, company_name, onboarding_status
+                ) VALUES ($1, $2, $3, $4, $5, $6, 'Active')
+                ON CONFLICT (username) DO UPDATE SET
+                    tenant_id = EXCLUDED.tenant_id,
                     password_hash = EXCLUDED.password_hash,
                     role = EXCLUDED.role,
                     company_name = EXCLUDED.company_name,
                     phone_number = NULL,
                     onboarding_status = 'Active'
-                 WHERE users.email = EXCLUDED.email
-                 RETURNING username, role`,
+                WHERE users.email = EXCLUDED.email
+                RETURNING id, username, role`,
                 [
+                    TENANT_ID,
                     account.username,
                     email,
                     passwordHash,
@@ -57,13 +62,28 @@ async function seedDemoAccounts() {
             }
         }
 
+        await writeAuditLog(client, {
+            tenantId: TENANT_ID,
+            actorId: null,
+            actorRoles: ['SystemScript'],
+            action: 'DEMO_ACCOUNTS_SEEDED',
+            entityType: 'users',
+            entityId: TENANT_ID,
+            reason: `Seeded ${demoAccounts.length} demo accounts for tenant ${TENANT_ID}`,
+            payload: {
+                tenant_id: TENANT_ID,
+                count: demoAccounts.length,
+                accounts: demoAccounts.map((a) => ({ username: a.username, role: a.role }))
+            }
+        });
+
         await client.query('COMMIT');
-        console.log(`Seeded ${demoAccounts.length} demo accounts. All use the supplied DEMO_ACCOUNT_PASSWORD.`);
+        console.log(`Seeded ${demoAccounts.length} demo accounts for tenant ${TENANT_ID}. All use the supplied DEMO_ACCOUNT_PASSWORD.`);
         for (const account of demoAccounts) {
             console.log(`${account.username} (${account.role})`);
         }
     } catch (error) {
-        await client.query('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         throw error;
     } finally {
         client.release();

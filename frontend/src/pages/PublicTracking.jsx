@@ -70,7 +70,7 @@ export default function PublicTracking() {
             <div style={{ marginTop: '20px', display: 'flex', gap: '10px' }}>
                 <input 
                     type="text" 
-                    placeholder="Enter Tracking Code (e.g. DFL-849201)"
+                    placeholder="Enter Tracking Code (e.g. DFL-0123456789ABCDEF0123456789ABCDEF)"
                     value={codeQuery} 
                     onChange={(e) => setCodeQuery(e.target.value)}
                     style={{ flex: 1, padding: '10px', background: '#16261E', color: '#fff', border: '1px solid #444', borderRadius: '4px', boxSizing: 'border-box' }}

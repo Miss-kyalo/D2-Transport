@@ -6,9 +6,13 @@ const inputClass = 'w-full rounded border border-slate-700 bg-slate-800 px-3 py-
 const buttonClass = 'rounded bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50';
 
 export default function SharedWorkbenchPanel() {
-    const [data, setData] = useState({ work_orders: [], inventory: [], drivers: [], mechanics: [] });
+    const [data, setData] = useState({ work_orders: [], job_cards: [], inventory: [], drivers: [], mechanics: [] });
     const [selectedId, setSelectedId] = useState('');
     const [requests, setRequests] = useState([]);
+    const [loadedDiagnosisPins, setLoadedDiagnosisPins] = useState([]);
+    const [diagnosisPinsJobCardId, setDiagnosisPinsJobCardId] = useState(null);
+    const [linkedJobCardId, setLinkedJobCardId] = useState('');
+    const [issuePinIds, setIssuePinIds] = useState({});
     const [alerts, setAlerts] = useState(null);
     const [driverId, setDriverId] = useState('');
     const [mechanicId, setMechanicId] = useState('');
@@ -21,6 +25,12 @@ export default function SharedWorkbenchPanel() {
     const canReview = ['Admin', 'Storekeeper'].includes(role);
     const canRequest = ['Admin', 'Mechanic', 'FleetManager'].includes(role);
     const selected = data.work_orders.find((order) => String(order.id) === selectedId);
+    const diagnosisPins = Number(diagnosisPinsJobCardId) === Number(selected?.job_card_id)
+        ? loadedDiagnosisPins
+        : [];
+    const canIssueParts = selected?.status === 'In Bay' &&
+        selected?.linked_job_card_status === 'IN_REPAIR' &&
+        diagnosisPins.length > 0;
 
     useEffect(() => {
         let active = true;
@@ -42,12 +52,36 @@ export default function SharedWorkbenchPanel() {
         return () => { active = false; };
     }, [selectedId]);
 
+    useEffect(() => {
+        if (!selected?.job_card_id) return undefined;
+        let active = true;
+        const jobCardId = selected.job_card_id;
+        api.get(`/garage/job-cards/${selected.job_card_id}`)
+            .then((response) => {
+                if (!active) return;
+                setLoadedDiagnosisPins(
+                    (response.data.inspection_pins || []).filter(
+                        (pin) => pin.stage === 'DIAGNOSIS' && pin.created_by
+                    )
+                );
+                setDiagnosisPinsJobCardId(jobCardId);
+            })
+            .catch((err) => {
+                if (active) setError(err.response?.data?.error || 'Failed to load 3D diagnosis validations.');
+            });
+        return () => { active = false; };
+    }, [selected?.job_card_id]);
+
     const selectOrder = (id) => {
         const order = data.work_orders.find((entry) => String(entry.id) === id);
         setSelectedId(id);
         setDriverId(order?.driver_id ? String(order.driver_id) : '');
         setMechanicId(order?.assigned_mechanic_id ? String(order.assigned_mechanic_id) : '');
+        setLinkedJobCardId(order?.job_card_id ? String(order.job_card_id) : '');
         setRequests([]);
+        setIssuePinIds({});
+        setLoadedDiagnosisPins([]);
+        setDiagnosisPinsJobCardId(null);
         setError('');
         setMessage('');
     };
@@ -135,6 +169,49 @@ export default function SharedWorkbenchPanel() {
                         <p><strong>Mechanic:</strong> {selected.mechanic_name || 'Not assigned'}</p>
                         <p className="sm:col-span-2"><strong>Fault:</strong> {selected.problem_description}</p>
                     </div>
+                    <div className="rounded border border-slate-700 bg-slate-800 p-3">
+                        <p className="text-sm">
+                            <strong>3D validation job card:</strong>{' '}
+                            {selected.linked_job_number || 'Not linked'} · {selected.diagnosis_pin_count || 0} diagnosis validation(s)
+                        </p>
+                        {canRequest && (
+                            <form onSubmit={(event) => {
+                                event.preventDefault();
+                                void perform(() => api.patch(`/garage/shared-workbench/${selectedId}/3d-job-card`, {
+                                    job_card_id: Number(linkedJobCardId)
+                                }));
+                            }} className="mt-2 flex flex-wrap gap-2">
+                                <label className="flex-1 text-sm">
+                                    Link 3D job card
+                                    <select required value={linkedJobCardId} onChange={(event) => setLinkedJobCardId(event.target.value)} className={inputClass}>
+                                        <option value="">Select a job card</option>
+                                        {data.job_cards.map((jobCard) => (
+                                            <option key={jobCard.id} value={jobCard.id}>
+                                                {jobCard.job_number} · {jobCard.status} · {jobCard.diagnosis_pin_count} diagnosis pin(s)
+                                            </option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <button type="submit" disabled={busy || !linkedJobCardId} className={`${buttonClass} self-end`}>Save link</button>
+                            </form>
+                        )}
+                        {!selected.job_card_id && (
+                            <p role="alert" className="mt-2 text-sm text-amber-300">
+                                Link a 3D job card before any reserved part can be issued.
+                            </p>
+                        )}
+                        {selected.job_card_id && diagnosisPins.length === 0 && (
+                            <p role="alert" className="mt-2 text-sm text-amber-300">
+                                Parts cannot be issued until a diagnosis-stage 3D validation pin is recorded on the linked job card.
+                            </p>
+                        )}
+                        {selected.status !== 'In Bay' && (
+                            <p className="mt-2 text-sm text-amber-300">Move the work order to In Bay before issuing parts.</p>
+                        )}
+                        {selected.job_card_id && selected.linked_job_card_status !== 'IN_REPAIR' && (
+                            <p className="mt-2 text-sm text-amber-300">Move the linked 3D job card to IN_REPAIR before issuing parts.</p>
+                        )}
+                    </div>
                     {canRequest && (
                         <>
                             <form onSubmit={(event) => {
@@ -184,7 +261,35 @@ export default function SharedWorkbenchPanel() {
                                         <span>#{request.item_id} — {request.part_name} ({request.sku}) · {request.qty} · {request.status} · requested by {request.requester_name}</span>
                                         {request.unit_cost_at_issue != null && <span> · Issue cost: KES {(Number(request.unit_cost_at_issue) * request.qty).toLocaleString()}</span>}
                                         {canReview && request.status === 'Pending' && <button type="button" disabled={busy} className={buttonClass} onClick={() => perform(() => api.patch(`/garage/shared-workbench/parts/${request.id}`, { action: 'reserve' }))}>Approve &amp; reserve</button>}
-                                        {canReview && request.status === 'Reserved' && <button type="button" disabled={busy} className={buttonClass} onClick={() => perform(() => api.patch(`/garage/shared-workbench/parts/${request.id}`, { action: 'issue' }))}>Issue</button>}
+                                        {canReview && request.status === 'Reserved' && (
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <select
+                                                    aria-label={`3D validation for ${request.part_name}`}
+                                                    value={issuePinIds[request.id] || ''}
+                                                    onChange={(event) => setIssuePinIds((current) => ({ ...current, [request.id]: event.target.value }))}
+                                                    disabled={busy || !canIssueParts}
+                                                    className={inputClass}
+                                                >
+                                                    <option value="">Select diagnosis pin</option>
+                                                    {diagnosisPins.map((pin) => (
+                                                        <option key={pin.id} value={pin.id}>
+                                                            {pin.mesh_zone} · {pin.severity}{pin.notes ? ` · ${pin.notes}` : ''}
+                                                        </option>
+                                                    ))}
+                                                </select>
+                                                <button
+                                                    type="button"
+                                                    disabled={busy || !issuePinIds[request.id] || !canIssueParts}
+                                                    className={buttonClass}
+                                                    onClick={() => perform(() => api.patch(`/garage/shared-workbench/parts/${request.id}`, {
+                                                        action: 'issue',
+                                                        inspection_pin_id: Number(issuePinIds[request.id])
+                                                    }))}
+                                                >
+                                                    Issue with 3D validation
+                                                </button>
+                                            </div>
+                                        )}
                                         {canReview && ['Pending', 'Reserved'].includes(request.status) && <button type="button" disabled={busy} className="rounded bg-red-800 px-3 py-2 text-sm disabled:opacity-50" onClick={() => perform(() => api.patch(`/garage/shared-workbench/parts/${request.id}`, { action: 'reject' }))}>Reject / release</button>}
                                     </li>
                                 ))}

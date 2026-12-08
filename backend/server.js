@@ -21,13 +21,64 @@ const legacyGarageRoutes = require('./routes/legacyGarageRoutes');
 const preArrivalRoutes = require('./routes/preArrivalRoutes');
 const fleetControlRoutes = require('./routes/fleetControlRoutes');
 const controlFinanceRoutes = require('./routes/controlFinanceRoutes');
+const inventoryFinanceRoutes = require('./routes/inventoryFinanceRoutes');
 const privateUploadRoutes = require('./routes/privateUploadRoutes');
 const aiRoutes = require('./routes/aiRoutes');
+const bossAdvisorLifespanRoutes = require('./routes/bossAdvisorLifespanRoutes');
+const apPettyCashAuditRoutes = require('./routes/apPettyCashAuditRoutes');
+const socialsAuditRoutes = require('./routes/socialsAuditRoutes');
+
+const bossExecutiveRoutes = require('./routes/bossExecutiveRoutes');
+const middlemanAndClientRoutes = require('./routes/middlemanAndClientRoutes');
+const apFuelVoucherRoutes = require('./routes/apFuelVoucherRoutes');
+const hrPayrollHandoverRoutes = require('./routes/hrPayrollHandoverRoutes');
+const arAndAuditorRoutes = require('./routes/arAndAuditorRoutes');
+const payrollExcelAndQuickBooksRoutes = require('./routes/payrollExcelAndQuickBooksRoutes');
+const periodCloseRoutes = require('./routes/periodCloseRoutes');
+const customRoleAdminRoutes = require('./routes/customRoleAdminRoutes');
+
 const { authMiddleware, requireRole } = require('./middleware/authMiddleware');
+const createAuthExceptPaths = require('./middleware/authExceptPaths');
+const {
+    attachDomainContext,
+    enforceReadOnlyAuditor,
+    enforceGarageIsolatedLogin
+} = require('./middleware/domainAccessMiddleware');
+const { blockLockedPeriodMutations } = require('./middleware/periodLockGuard');
 const pool = require('./config/db');
 const { createCorsMiddleware } = require('./config/corsPolicy');
 
+async function resolvePettyCashVoucherPeriod(req) {
+    const pathname = (req.originalUrl || '').split('?')[0];
+    if (req.method === 'POST' && pathname === '/api/control/petty-cash') {
+        const result = await pool.query(`SELECT TO_CHAR(CURRENT_DATE, 'YYYY-MM') AS period_month`);
+        return result.rows[0]?.period_month || null;
+    }
+
+    const match = pathname.match(
+        /\/(?:petty-cash|reconciled-petty-cash)\/(\d+)(?:\/|$)/
+    );
+    if (!match) return null;
+
+    const result = await pool.query(
+        `SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month
+         FROM petty_cash_vouchers
+         WHERE id = $1 AND tenant_id = $2`,
+        [match[1], req.tenantId]
+    );
+    return result.rows[0]?.period_month || null;
+}
+
 const app = express();
+const authenticateTripRoutes = createAuthExceptPaths(authMiddleware, [
+    /^\/api\/trips\/public\/track\/DFL-[0-9A-F]{32}$/i
+]);
+const authenticateSocialRoutes = createAuthExceptPaths(authMiddleware, [
+    /^\/api\/audit-socials\/public-reviews$/
+]);
+const authenticateWorkspaceRoutes = createAuthExceptPaths(authMiddleware, [
+    /^\/api\/workspace\/garage\/handover\/qr\/[a-f0-9]{20}\/client-choice$/
+]);
 app.disable('x-powered-by');
 if (process.env.TRUST_PROXY_CIDRS) {
     const trustedProxies = process.env.TRUST_PROXY_CIDRS.split(',').map((entry) => entry.trim()).filter(Boolean);
@@ -36,7 +87,15 @@ if (process.env.TRUST_PROXY_CIDRS) {
 }
 app.use(helmet({ contentSecurityPolicy: false, frameguard: { action: 'deny' } }));
 app.use(createCorsMiddleware());
-app.use('/api/garage/ai', authMiddleware, requireRole('Admin', 'Mechanic'), express.json({ limit: '10mb' }), aiRoutes);
+app.use(
+    '/api/garage/ai',
+    authMiddleware,
+    requireRole('Admin', 'Mechanic'),
+    attachDomainContext,
+    enforceReadOnlyAuditor,
+    express.json({ limit: '10mb' }),
+    aiRoutes
+);
 app.use(express.json());
 
 app.get('/health', async (_req, res) => {
@@ -50,20 +109,57 @@ app.get('/health', async (_req, res) => {
 });
 app.use('/uploads', privateUploadRoutes);
 
-// Mount API Routes
+// Existing Routes
 app.use('/api/auth', authRoutes);
-app.use('/api/hr', hrRoutes);
-app.use('/api/hr', hrPayrollRoutes);
-app.use('/api/trucks', truckRoutes);
-app.use('/api/trips', tripRoutes);
-app.use('/api/payroll', payrollRoutes);
-app.use('/api/depot', depotRoutes);
-app.use('/api/garage', garageRoutes);
-app.use('/api/garage', sharedWorkbenchRoutes);
-app.use('/api/garage', legacyGarageRoutes);
-app.use('/api/control', preArrivalRoutes);
-app.use('/api/control', fleetControlRoutes);
-app.use('/api/control', controlFinanceRoutes);
+app.use('/api/hr', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), hrRoutes);
+app.use('/api/hr', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), hrPayrollRoutes);
+app.use('/api/trucks', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, truckRoutes);
+app.use('/api/trips', authenticateTripRoutes, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), tripRoutes);
+app.use('/api/payroll', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), payrollRoutes);
+app.use('/api/depot', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, depotRoutes);
+app.use('/api/garage', authMiddleware, attachDomainContext, enforceReadOnlyAuditor, garageRoutes);
+app.use('/api/garage', authMiddleware, attachDomainContext, enforceReadOnlyAuditor, sharedWorkbenchRoutes);
+app.use('/api/garage', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, legacyGarageRoutes);
+app.use('/api/control', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), preArrivalRoutes);
+app.use('/api/control', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), fleetControlRoutes);
+app.use('/api/control', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), controlFinanceRoutes);
+app.use('/api/control', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true, resolvePeriodMonth: resolvePettyCashVoucherPeriod }), inventoryFinanceRoutes);
+app.use('/api/boss-controls', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, bossAdvisorLifespanRoutes);
+app.use('/api/ap-audit', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true, resolvePeriodMonth: resolvePettyCashVoucherPeriod }), apPettyCashAuditRoutes);
+app.use('/api/audit-socials', authenticateSocialRoutes, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, socialsAuditRoutes);
+
+// New Ecosystem Routes
+app.use('/api/boss-executive', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, bossExecutiveRoutes);
+app.use('/api/portal', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, middlemanAndClientRoutes);
+app.use(
+    '/api/operations',
+    authMiddleware,
+    attachDomainContext,
+    enforceGarageIsolatedLogin,
+    enforceReadOnlyAuditor,
+    blockLockedPeriodMutations({
+        allowAdminOverride: true,
+        resolvePeriodMonth: async (req) => {
+            const pathname = (req.originalUrl || '').split('?')[0];
+            const match = pathname.match(/\/api\/operations\/ap\/fuel-lpos\/(\d+)\/reconcile$/);
+            if (!match) return null;
+
+            const result = await pool.query(
+                `SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month
+                 FROM fuel_lpos
+                 WHERE id = $1 AND tenant_id = $2`,
+                [match[1], req.tenantId]
+            );
+            return result.rows[0]?.period_month || null;
+        }
+    }),
+    apFuelVoucherRoutes
+);
+app.use('/api/workspace', authenticateWorkspaceRoutes, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), hrPayrollHandoverRoutes);
+app.use('/api/finance', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), arAndAuditorRoutes);
+app.use('/api/accounting', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), payrollExcelAndQuickBooksRoutes);
+app.use('/api/close', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, periodCloseRoutes);
+app.use('/api/admin/access', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, customRoleAdminRoutes);
 
 app.use((error, _req, res, next) => {
     if (res.headersSent) return next(error);
@@ -109,8 +205,6 @@ function shutdown(signal) {
             console.error('Database pool shutdown failed:', poolError);
             process.exitCode = 1;
         }
-        const socialsAuditRoutes = require('./routes/socialsAuditRoutes');
-app.use('/api/audit-socials', socialsAuditRoutes);
     });
 }
 

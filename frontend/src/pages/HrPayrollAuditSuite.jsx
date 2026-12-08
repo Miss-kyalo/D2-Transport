@@ -92,9 +92,10 @@ export default function HrPayrollAuditSuite() {
             shif: acc.shif + Number(r.shif_deduction || 0),
             ahl: acc.ahl + Number(r.housing_levy || 0),
             paye: acc.paye + Number(r.paye_tax || 0),
+            advance: acc.advance + Number(r.salary_advance || 0),
             net: acc.net + Number(r.net_pay || 0)
         }),
-        { gross: 0, nssf: 0, shif: 0, ahl: 0, paye: 0, net: 0 }
+        { gross: 0, nssf: 0, shif: 0, ahl: 0, paye: 0, advance: 0, net: 0 }
     );
 
     return (
@@ -172,7 +173,7 @@ export default function HrPayrollAuditSuite() {
                             </div>
                             <div>
                                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '4px' }}>Salary Advance (KES)</label>
-                                <input type="number" value={runForm.salary_advance} onChange={(e) => setRunForm({ ...runForm, salary_advance: e.target.value })} style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
+                                <input type="number" min="0" step="0.01" value={runForm.salary_advance} onChange={(e) => setRunForm({ ...runForm, salary_advance: e.target.value })} style={{ width: '100%', padding: '9px', borderRadius: '6px', border: '1px solid #cbd5e1' }} />
                             </div>
                             <button type="submit" style={{ padding: '10px 18px', backgroundColor: '#143628', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>
                                 Compute Statutory Run
@@ -213,7 +214,7 @@ export default function HrPayrollAuditSuite() {
                                         <th style={{ padding: '8px' }}>AHL</th>
                                         <th style={{ padding: '8px' }}>PAYE</th>
                                         <th style={{ padding: '8px' }}>Advance</th>
-                                        <th style={{ padding: '8px' }}>Net Pay</th>
+                                        <th style={{ padding: '8px' }}>Net Paid via Bank</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -257,7 +258,7 @@ export default function HrPayrollAuditSuite() {
                                             <td style={{ padding: '8px' }}>{totals.shif.toLocaleString()}</td>
                                             <td style={{ padding: '8px' }}>{totals.ahl.toLocaleString()}</td>
                                             <td style={{ padding: '8px' }}>{totals.paye.toLocaleString()}</td>
-                                            <td style={{ padding: '8px' }}>—</td>
+                                            <td style={{ padding: '8px' }}>{totals.advance.toLocaleString()}</td>
                                             <td style={{ padding: '8px' }}>{totals.net.toLocaleString()}</td>
                                         </tr>
                                     </tfoot>

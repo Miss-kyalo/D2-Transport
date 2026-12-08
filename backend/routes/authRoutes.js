@@ -3,7 +3,8 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const { randomUUID, randomInt, createHmac, timingSafeEqual } = require('crypto');
 const pool = require('../config/db');
-const { verifyToken, requireRole } = require('../middleware/authMiddleware');
+const { verifyToken } = require('../middleware/authMiddleware');
+const { requireAnyDomainRole, writeAuditLog } = require('../middleware/domainAccessMiddleware');
 const jwtSecret = require('../config/jwtSecret');
 const loginThrottle = require('../middleware/loginThrottle');
 const mfaEmail = require('../utils/mfaEmail');
@@ -12,32 +13,56 @@ const router = express.Router();
 const externalRoles = ['Manufacturer', 'Client', 'SpotClient'];
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function resolveTenant(req, fallback = 'default_tenant') {
+    return req?.tenantId || req?.user?.tenant_id || fallback;
+}
+
+function resolveRoles(req, user = null) {
+    if (Array.isArray(req?.userRoles) && req.userRoles.length) return req.userRoles;
+    if (user?.role) return [user.role];
+    if (req?.user?.role) return [req.user.role];
+    return [];
+}
+
 function codeHash(id, code) {
     return createHmac('sha256', jwtSecret()).update(`${id}:${code}`).digest('hex');
 }
 
 async function createSession(user, database = pool, mfaVerified = false) {
+    const tenantId = user.tenant_id || 'default_tenant';
     const sessionId = randomUUID();
-    const token = jwt.sign({ id: user.id, sid: sessionId }, jwtSecret(), { expiresIn: '8h', algorithm: 'HS256' });
+    const token = jwt.sign({ id: user.id, sid: sessionId, tenant_id: tenantId }, jwtSecret(), {
+        expiresIn: '8h',
+        algorithm: 'HS256'
+    });
     await database.query(
-        `INSERT INTO auth_sessions (id, user_id, expires_at, mfa_verified) VALUES ($1, $2, NOW() + INTERVAL '8 hours', $3)`,
-        [sessionId, user.id, mfaVerified]
+        `INSERT INTO auth_sessions (id, tenant_id, user_id, expires_at, mfa_verified)
+         VALUES ($1, $2, $3, NOW() + INTERVAL '8 hours', $4)`,
+        [sessionId, tenantId, user.id, mfaVerified]
     );
     return {
-        token, role: user.role,
-        user: { id: user.id, username: user.username, role: user.role, company_name: user.company_name }
+        token,
+        role: user.role,
+        tenant_id: tenantId,
+        user: {
+            id: user.id,
+            tenant_id: tenantId,
+            username: user.username,
+            role: user.role,
+            company_name: user.company_name
+        }
     };
 }
 
 router.post('/login', loginThrottle, async (req, res) => {
-    const { username, password } = req.body;
+    const { username, password } = req.body || {};
     if (typeof username !== 'string' || !username.trim() || username.length > 100 ||
         typeof password !== 'string' || !password || password.length > 1024) {
         return res.status(400).json({ error: 'Username and password are required.' });
     }
 
     try {
-        const result = await pool.query('SELECT * FROM users WHERE username = $1', [username]);
+        const result = await pool.query('SELECT * FROM users WHERE username = $1', [username.trim()]);
         const user = result.rows[0];
 
         if (!user || !await bcrypt.compare(password, user.password_hash)) {
@@ -48,6 +73,9 @@ router.post('/login', loginThrottle, async (req, res) => {
             return res.status(403).json({ error: `Account is ${user.onboarding_status}. Contact HR.` });
         }
 
+        const tenantId = user.tenant_id || 'default_tenant';
+        const actorRoles = resolveRoles(req, user);
+
         if (process.env.EMAIL_MFA_ENABLED === 'true' && !externalRoles.includes(user.role)) {
             if (typeof user.email !== 'string' || !user.email.trim()) {
                 return res.status(403).json({ error: 'Contact HR to register an email address before signing in.' });
@@ -55,32 +83,60 @@ router.post('/login', loginThrottle, async (req, res) => {
             const challengeId = randomUUID();
             const code = String(randomInt(0, 1000000)).padStart(6, '0');
             await pool.query(
-                `INSERT INTO email_mfa_challenges (id, user_id, email, code_hash, expires_at)
-                 VALUES ($1, $2, $3, $4, NOW() + INTERVAL '10 minutes')`,
-                [challengeId, user.id, user.email, codeHash(challengeId, code)]
+                `INSERT INTO email_mfa_challenges (id, tenant_id, user_id, email, code_hash, expires_at)
+                 VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '10 minutes')`,
+                [challengeId, tenantId, user.id, user.email, codeHash(challengeId, code)]
             );
             try {
                 await mfaEmail.sendCode(user.email, code);
             } catch (error) {
                 console.error('MFA email delivery failed:', error.message);
                 try {
-                    await pool.query('UPDATE email_mfa_challenges SET consumed_at = NOW() WHERE id = $1', [challengeId]);
+                    await pool.query(
+                        'UPDATE email_mfa_challenges SET consumed_at = NOW() WHERE id = $1 AND tenant_id = $2',
+                        [challengeId, tenantId]
+                    );
                 } catch (cleanupError) {
                     console.error('Failed to invalidate undelivered MFA challenge:', cleanupError);
                 }
                 return res.status(503).json({ error: 'Could not deliver the sign-in code. Contact your administrator.' });
             }
+
+            await writeAuditLog(pool, {
+                tenantId,
+                actorId: user.id,
+                actorRoles,
+                action: 'AUTH_MFA_CHALLENGE_ISSUED',
+                entityType: 'email_mfa_challenges',
+                entityId: challengeId,
+                reason: 'Email MFA challenge sent',
+                payload: { username: user.username }
+            });
+
             return res.json({ mfa_required: true, challenge_id: challengeId });
         }
-        res.json(await createSession(user));
+
+        const session = await createSession(user);
+        await writeAuditLog(pool, {
+            tenantId,
+            actorId: user.id,
+            actorRoles,
+            action: 'AUTH_LOGIN_SUCCESS',
+            entityType: 'auth_sessions',
+            entityId: user.id,
+            reason: 'Direct session login',
+            payload: { username: user.username, role: user.role }
+        });
+
+        return res.json(session);
     } catch (error) {
         console.error('Login failed:', error);
-        res.status(500).json({ error: 'Server error during login.' });
+        return res.status(500).json({ error: 'Server error during login.' });
     }
 });
 
 router.post('/verify-email-code', async (req, res) => {
-    const { challenge_id: challengeId, code } = req.body;
+    const { challenge_id: challengeId, code } = req.body || {};
     if (typeof challengeId !== 'string' || !uuidPattern.test(challengeId) || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
         return res.status(400).json({ error: 'A valid sign-in challenge and six-digit code are required.' });
     }
@@ -89,7 +145,7 @@ router.post('/verify-email-code', async (req, res) => {
         const attempted = await pool.query(
             `UPDATE email_mfa_challenges SET attempts = attempts + 1
              WHERE id = $1 AND consumed_at IS NULL AND expires_at > NOW() AND attempts < 5
-             RETURNING code_hash`,
+             RETURNING tenant_id, code_hash`,
             [challengeId]
         );
         if (!attempted.rowCount) return res.status(403).json({ error: 'Invalid or expired sign-in code.' });
@@ -102,17 +158,33 @@ router.post('/verify-email-code', async (req, res) => {
         await client.query('BEGIN');
         const result = await client.query(
             `UPDATE email_mfa_challenges c SET consumed_at = NOW()
-             FROM users u WHERE c.id = $1 AND c.user_id = u.id AND c.consumed_at IS NULL
-               AND c.expires_at > NOW() AND c.email = u.email
+             FROM users u
+             WHERE c.id = $1
+               AND c.user_id = u.id
+               AND c.tenant_id = u.tenant_id
+               AND c.consumed_at IS NULL
+               AND c.expires_at > NOW()
+               AND c.email = u.email
                AND (u.onboarding_status IS NULL OR u.onboarding_status = 'Active')
-             RETURNING u.id, u.username, u.role, u.company_name`,
+             RETURNING u.id, u.tenant_id, u.username, u.role, u.company_name`,
             [challengeId]
         );
         if (!result.rowCount) {
             await client.query('ROLLBACK');
             return res.status(403).json({ error: 'Invalid or expired sign-in code.' });
         }
-        const session = await createSession(result.rows[0], client, true);
+        const verifiedUser = result.rows[0];
+        const session = await createSession(verifiedUser, client, true);
+        await writeAuditLog(client, {
+            tenantId: verifiedUser.tenant_id || 'default_tenant',
+            actorId: verifiedUser.id,
+            actorRoles: [verifiedUser.role],
+            action: 'AUTH_MFA_VERIFIED',
+            entityType: 'auth_sessions',
+            entityId: verifiedUser.id,
+            reason: 'Email MFA code verified',
+            payload: { challenge_id: challengeId, username: verifiedUser.username }
+        });
         await client.query('COMMIT');
         return res.json(session);
     } catch (error) {
@@ -128,7 +200,23 @@ router.post('/verify-email-code', async (req, res) => {
 
 router.post('/logout', verifyToken, async (req, res) => {
     try {
-        await pool.query('UPDATE auth_sessions SET revoked_at = NOW() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL', [req.user.session_id, req.user.id]);
+        const tenantId = resolveTenant(req);
+        await pool.query(
+            `UPDATE auth_sessions
+             SET revoked_at = NOW()
+             WHERE id = $1 AND user_id = $2 AND tenant_id = $3 AND revoked_at IS NULL`,
+            [req.user.session_id, req.user.id, tenantId]
+        );
+        await writeAuditLog(pool, {
+            tenantId,
+            actorId: req.user.id,
+            actorRoles: resolveRoles(req),
+            action: 'AUTH_LOGOUT',
+            entityType: 'auth_sessions',
+            entityId: req.user.session_id,
+            reason: 'User logged out and revoked session',
+            payload: { user_id: req.user.id }
+        });
         res.json({ message: 'Session revoked.' });
     } catch (error) {
         console.error('Logout failed:', error);
@@ -136,13 +224,15 @@ router.post('/logout', verifyToken, async (req, res) => {
     }
 });
 
-router.get('/manufacturers', verifyToken, async (_req, res) => {
+router.get('/manufacturers', verifyToken, async (req, res) => {
     try {
+        const tenantId = resolveTenant(req);
         const result = await pool.query(
             `SELECT id, username, company_name
              FROM users
-             WHERE role = 'Manufacturer'
-             ORDER BY username`
+             WHERE tenant_id = $1 AND role = 'Manufacturer'
+             ORDER BY username`,
+            [tenantId]
         );
         res.json(result.rows);
     } catch (error) {
@@ -154,14 +244,16 @@ router.get('/manufacturers', verifyToken, async (_req, res) => {
 router.get(
     '/users',
     verifyToken,
-    requireRole('Admin', 'Dispatcher', 'FleetManager'),
-    async (_req, res) => {
+    requireAnyDomainRole('Admin', 'Dispatcher', 'FleetManager'),
+    async (req, res) => {
         try {
+            const tenantId = resolveTenant(req);
             const result = await pool.query(
                 `SELECT id, username, role, company_name
                  FROM users
-                 WHERE role IN ('Driver', 'Manufacturer')
-                 ORDER BY username`
+                 WHERE tenant_id = $1 AND role IN ('Driver', 'Manufacturer')
+                 ORDER BY username`,
+                [tenantId]
             );
             res.json(result.rows);
         } catch (error) {

@@ -36,9 +36,12 @@ test('uploaded records require authentication and record-specific authorization'
     const tripFile = path.join(__dirname, '../uploads', tripFilename);
     const truckFilename = `security-truck-${randomUUID()}.txt`;
     const truckFile = path.join(__dirname, '../uploads', truckFilename);
+    const garageFilename = `security-garage-${randomUUID()}.png`;
+    const garageFile = path.join(__dirname, '../uploads/garage', garageFilename);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.mkdir(path.dirname(depotFile), { recursive: true });
-    for (const target of [file, depotFile, tripFile, truckFile]) {
+    await fs.mkdir(path.dirname(garageFile), { recursive: true });
+    for (const target of [file, depotFile, tripFile, truckFile, garageFile]) {
         await fs.writeFile(target, 'private document', { flag: 'wx' });
         t.after(() => fs.unlink(target));
     }
@@ -48,11 +51,13 @@ test('uploaded records require authentication and record-specific authorization'
         CREATE TEMP TABLE truck_compliance_docs (cloud_file_url text);
         CREATE TEMP TABLE trips (driver_id integer, delivery_note_url text);
         CREATE TEMP TABLE depot_licenses (document_url text);
+        CREATE TEMP TABLE inspection_pins_3d (media_url text);
     `);
     await client.query('INSERT INTO employee_documents VALUES ($1, $2)', [1, `/uploads/${filename}`]);
     await client.query('INSERT INTO depot_licenses VALUES ($1)', [`/uploads/depot/${filename}`]);
     await client.query('INSERT INTO trips VALUES ($1, $2)', [1, `/uploads/${tripFilename}`]);
     await client.query('INSERT INTO truck_compliance_docs VALUES ($1)', [`/uploads/${truckFilename}`]);
+    await client.query('INSERT INTO inspection_pins_3d VALUES ($1)', [`/uploads/garage/${garageFilename}`]);
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
     const token = mockSessions();
@@ -87,4 +92,6 @@ test('uploaded records require authentication and record-specific authorization'
     assert.equal((await get(2, 'Mechanic', `${root}/${truckFilename}`)).status, 404);
     assert.equal((await get(2, 'Accounts_Receivable', `${root}/depot/${filename}`)).status, 200);
     assert.equal((await get(2, 'Driver', `${root}/depot/${filename}`)).status, 404);
+    assert.equal((await get(2, 'Mechanic', `${root}/garage/${garageFilename}`)).status, 200);
+    assert.equal((await get(2, 'FleetManager', `${root}/garage/${garageFilename}`)).status, 404);
 });

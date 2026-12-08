@@ -65,11 +65,33 @@ garageFlowTest('blocks READY transition when core part is issued without core re
   });
   assert.equal(reserved.status, 201);
 
+  const validation = await api(`/job-cards/${jobId}/pins`, {
+    method: 'POST',
+    body: {
+      stage: 'DIAGNOSIS',
+      vehicle_role: 'TRACTOR',
+      mesh_zone: 'front_brake',
+      pos_x: 0,
+      pos_y: 0,
+      pos_z: 0,
+      severity: 'HIGH',
+      notes: 'Brake fault confirmed during 3D inspection',
+    },
+  });
+  assert.equal(validation.status, 201);
+
+  const blockedIssue = await api(`/job-cards/${jobId}/issue-part`, {
+    method: 'POST',
+    body: { item_id: 3, qty: 1 },
+  });
+  assert.equal(blockedIssue.status, 400);
+
   const issued = await api(`/job-cards/${jobId}/issue-part`, {
     method: 'POST',
     body: {
       item_id: 3,
       qty: 1,
+      inspection_pin_id: validation.data.pin.id,
       batch_photo_url: 'https://storage.example.com/batches/test-starter.jpg',
       actor_name: 'Storekeeper Test',
     },

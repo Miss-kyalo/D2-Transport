@@ -12,6 +12,8 @@ export default function DepotDashboard() {
     const [message, setMessage] = useState('');
     const [releaseContainer, setReleaseContainer] = useState(null);
     const [eirReceipt, setEirReceipt] = useState(null);
+    const [containerSearch, setContainerSearch] = useState('');
+    const [containerStatusFilter, setContainerStatusFilter] = useState('All');
     const role = localStorage.getItem('role');
     const canManage = ['Admin', 'Dispatcher', 'FleetManager'].includes(role);
     const canManageLicenses = ['Admin', 'FleetManager'].includes(role);
@@ -182,25 +184,31 @@ export default function DepotDashboard() {
             const data = new FormData(event.currentTarget);
             const res = await api.patch(`/depot/containers/${releaseContainer.id}/gate-out`, {
                 truck_plate: data.get('truck_plate'),
+                trailer_plate: data.get('trailer_plate'),
+                transporter_name: data.get('transporter_name'),
+                driver_name: data.get('driver_name'),
+                driver_id_number: data.get('driver_id_number'),
+                driver_phone: data.get('driver_phone'),
+                driver_license: data.get('driver_license'),
+                shipper_name: data.get('shipper_name'),
+                client_name: data.get('client_name'),
+                destination: data.get('destination'),
                 seal_number: data.get('seal_number'),
                 eir_reference: data.get('eir_reference'),
+                condition_status: data.get('condition_status'),
+                iicl_damage_codes: data.get('iicl_damage_codes'),
+                iicl_defect_notes: data.get('iicl_defect_notes'),
+                notes: data.get('notes'),
                 require_sanitized: data.has('require_sanitized'),
                 require_kephis: data.has('require_kephis')
             });
             setMessage(res.data.message);
-            handleOpenInterchange(res.data.container, {
-                eir_reference: data.get('eir_reference'),
-                movement_type: 'GATE_OUT',
-                truck_plate: data.get('truck_plate'),
-                seal_number: data.get('seal_number'),
-                destination: 'Corridor / Port'
-            });
+            setEirReceipt(res.data.eir_receipt);
             setReleaseContainer(null);
             loadDepotData();
         } catch (err) {
             setError(err.response?.data?.error || 'Gate-Out blocked.');
             setBlockers(err.response?.data?.blockers || []);
-            setReleaseContainer(null);
         }
     };
 
@@ -233,38 +241,16 @@ export default function DepotDashboard() {
         return (billableDays * Number(c.daily_storage_rate)).toFixed(2);
     };
 
-    const handleOpenInterchange = (container, movement = {}) => {
-        setEirReceipt({
-            eir_reference: movement.eir_reference || `EIR-${container.id}-${Date.now().toString().slice(-4)}`,
-            movement_type: movement.movement_type || (container.status === 'Gated-Out' ? 'GATE_OUT' : 'GATE_IN'),
-            tracking_code: container.current_trip_id ? `TRIP-${container.current_trip_id}` : 'YARD-INTERCHANGE',
-            issued_at: new Date().toISOString(),
-            origin: 'D2-Transport Depot (Athi River)',
-            destination: movement.destination || (container.status === 'Gated-Out' ? 'Corridor / Port' : 'Depot Yard'),
-            seal_number: movement.seal_number || 'On File',
-            truck_plate: movement.truck_plate || '—',
-            cargo_description: `${container.container_type} Container`,
-            container,
-            driver: {
-                name: '—',
-                national_id: '—',
-                phone_number: '—',
-                license_number: '—'
-            },
-            transporter: {
-                company_name: 'D2-Transport (K) Ltd',
-                truck_plate: movement.truck_plate || '—',
-                trailer_plate: '—',
-                depot_location: 'Athi River, Machakos County, Kenya'
-            },
-            client_shipper: {
-                principal_or_line: container.principal_name || '—',
-                shipper_name: container.principal_name || '—',
-                consignee_or_client: '—',
-                billing_currency: container.principal_currency || 'USD'
-            }
-        });
-    };
+    const visibleContainers = containers.filter((container) => {
+        const search = containerSearch.trim().toLowerCase();
+        const matchesSearch = !search || [
+            container.container_number,
+            container.principal_name,
+            container.yard_bay,
+            container.current_trip_id
+        ].some((value) => String(value || '').toLowerCase().includes(search));
+        return matchesSearch && (containerStatusFilter === 'All' || container.status === containerStatusFilter);
+    });
 
     return (
         <div style={{ padding: '24px', fontFamily: 'sans-serif', maxWidth: '1280px', margin: '0 auto' }}>
@@ -286,6 +272,20 @@ export default function DepotDashboard() {
                 </div>
             )}
             {message && <div style={{ padding: '12px', backgroundColor: '#dcfce7', color: '#166534', borderRadius: '6px', marginBottom: '16px' }}>{message}</div>}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginBottom: '20px' }}>
+                {[
+                    { label: 'In yard', value: containers.filter((c) => c.status !== 'Gated-Out').length, color: '#0f172a' },
+                    { label: 'Release-ready', value: containers.filter((c) => ['Available', 'Allocated'].includes(c.status)).length, color: '#15803d' },
+                    { label: 'Holds / attention', value: containers.filter((c) => c.status === 'Hold' || c.customs_hold || c.kebs_hold || c.condition_status === 'Damaged').length, color: '#b91c1c' },
+                    { label: 'Gated out', value: containers.filter((c) => c.status === 'Gated-Out').length, color: '#475569' }
+                ].map((card) => (
+                    <div key={card.label} style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '14px' }}>
+                        <div style={{ color: '#64748b', fontSize: '12px' }}>{card.label}</div>
+                        <strong style={{ display: 'block', marginTop: '3px', color: card.color, fontSize: '24px' }}>{card.value}</strong>
+                    </div>
+                ))}
+            </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '24px', marginBottom: '32px' }}>
                 {/* Left: Gate-In Form */}
@@ -423,7 +423,32 @@ export default function DepotDashboard() {
 
                 {/* Right: Yard Inventory & Compliance Table */}
                 <div style={{ border: '1px solid #cbd5e1', borderRadius: '8px', padding: '18px', backgroundColor: '#fff', overflowX: 'auto' }}>
-                    <h3 style={{ marginTop: 0 }}>Yard Inventory & Compliance Status</h3>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'end', gap: '10px', marginBottom: '12px' }}>
+                        <h3 style={{ margin: 0 }}>Yard Inventory & Compliance Register</h3>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                            <input
+                                aria-label="Search containers"
+                                type="search"
+                                placeholder="Container, principal, bay, trip"
+                                value={containerSearch}
+                                onChange={(e) => setContainerSearch(e.target.value)}
+                                style={{ padding: '8px', minWidth: '190px' }}
+                            />
+                            <select
+                                aria-label="Filter by container status"
+                                value={containerStatusFilter}
+                                onChange={(e) => setContainerStatusFilter(e.target.value)}
+                                style={{ padding: '8px' }}
+                            >
+                                <option value="All">All statuses</option>
+                                <option value="Gated-In">Gated-In</option>
+                                <option value="Available">Available</option>
+                                <option value="Allocated">Allocated</option>
+                                <option value="Hold">Hold</option>
+                                <option value="Gated-Out">Gated-Out</option>
+                            </select>
+                        </div>
+                    </div>
                     {loading ? <p>Loading yard inventory...</p> : containers.length === 0 ? (
                         <p style={{ color: '#64748b' }}>No containers logged in the depot yet.</p>
                     ) : (
@@ -439,7 +464,9 @@ export default function DepotDashboard() {
                                 </tr>
                             </thead>
                             <tbody>
-                                {containers.map((c) => (
+                                {visibleContainers.length === 0 ? (
+                                    <tr><td colSpan={6} style={{ padding: '14px', color: '#64748b' }}>No containers match these filters.</td></tr>
+                                ) : visibleContainers.map((c) => (
                                     <tr key={c.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
                                         <td style={{ padding: '8px' }}>
                                             <strong>{c.container_number}</strong>
@@ -466,7 +493,7 @@ export default function DepotDashboard() {
                                             {canManage && c.status !== 'Gated-Out' && <button onClick={() => openComplianceEditor(c)} style={{ padding: '4px 8px', backgroundColor: '#0284c7', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
                                                 Clean / Clear
                                             </button>}
-                                            {canManage && c.status !== 'Gated-Out' && (
+                                            {canManage && ['Available', 'Allocated'].includes(c.status) && (
                                                 <button onClick={() => setReleaseContainer(c)} style={{ padding: '4px 8px', backgroundColor: '#16a34a', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}>
                                                     Gate-Out
                                                 </button>
@@ -577,13 +604,68 @@ export default function DepotDashboard() {
 
             {releaseContainer && (
                 <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
-                    <form onSubmit={handleGateOut} style={{ background: '#fff', padding: '24px', borderRadius: '8px', width: '440px' }}>
-                        <h3>Gate-Out ({releaseContainer.container_number})</h3>
-                        <label>Truck plate <input name="truck_plate" /></label><br />
-                        <label>Seal number <input name="seal_number" /></label><br />
-                        <label>EIR reference <input name="eir_reference" /></label><br />
-                        <label><input name="require_sanitized" type="checkbox" /> Require sanitization</label><br />
-                        <label><input name="require_kephis" type="checkbox" /> Require KEPHIS clearance</label>
+                    <form onSubmit={handleGateOut} style={{ background: '#fff', padding: '24px', borderRadius: '8px', width: 'min(760px, 94vw)', maxHeight: '90vh', overflowY: 'auto' }}>
+                        <h3 style={{ marginTop: 0 }}>Gate-Out Inspection & EIR ({releaseContainer.container_number})</h3>
+                        <p style={{ color: '#64748b', fontSize: '13px' }}>Record the exiting truck, driver, parties, seal, and container condition. A damage finding places the container on hold.</p>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px' }}>
+                            <label>Truck plate *
+                                <input name="truck_plate" required maxLength={25} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Trailer plate
+                                <input name="trailer_plate" maxLength={25} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Transporter / carrier *
+                                <input name="transporter_name" required maxLength={150} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Driver name *
+                                <input name="driver_name" required maxLength={150} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Driver national ID
+                                <input name="driver_id_number" maxLength={50} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Driver phone
+                                <input name="driver_phone" type="tel" maxLength={30} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Driver license
+                                <input name="driver_license" maxLength={50} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Seal number
+                                <input name="seal_number" maxLength={60} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>EIR reference (optional)
+                                <input name="eir_reference" maxLength={80} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Destination *
+                                <input name="destination" defaultValue="Mombasa Port / CFS" maxLength={200} required style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Shipper
+                                <input name="shipper_name" maxLength={150} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Client / consignee
+                                <input name="client_name" maxLength={150} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Exit condition
+                                <select name="condition_status" defaultValue="Sound" style={{ display: 'block', width: '100%', padding: '8px' }}>
+                                    <option value="Sound">Sound / cargo-worthy</option>
+                                    <option value="Damaged">Damage found — hold for review</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '10px' }}>
+                            <label>IICL damage codes
+                                <input name="iicl_damage_codes" maxLength={200} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                            <label>Inspection / IICL remarks
+                                <textarea name="iicl_defect_notes" rows={2} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                            </label>
+                        </div>
+                        <label style={{ display: 'block', marginTop: '10px' }}>Gate / release notes
+                            <textarea name="notes" rows={2} style={{ display: 'block', width: '100%', padding: '8px' }} />
+                        </label>
+                        <div style={{ display: 'flex', gap: '14px', fontSize: '13px', marginTop: '10px' }}>
+                            <label><input name="require_sanitized" type="checkbox" /> Require sanitization</label>
+                            <label><input name="require_kephis" type="checkbox" /> Require KEPHIS clearance</label>
+                        </div>
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
                             <button type="button" onClick={() => setReleaseContainer(null)} style={{ padding: '8px 14px' }}>Cancel</button>
                             <button type="submit" style={{ padding: '8px 14px' }}>Record Gate-Out</button>

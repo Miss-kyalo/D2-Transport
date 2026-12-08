@@ -10,9 +10,27 @@ const fieldStyle = {
     padding: '9px'
 };
 
+const complianceLabels = {
+    CURRENT: 'Current',
+    DUE_SOON: 'Due within 30 days',
+    EXPIRED: 'Expired',
+    NO_RECORDS: 'No active records'
+};
+
+function getTruckComplianceStatus(documents) {
+    const activeDocuments = documents.filter((document) => document.is_active);
+    if (!activeDocuments.length) return 'NO_RECORDS';
+    if (activeDocuments.some((document) => document.compliance_status === 'EXPIRED')) return 'EXPIRED';
+    if (activeDocuments.some((document) => document.compliance_status === 'DUE_SOON')) return 'DUE_SOON';
+    return 'CURRENT';
+}
+
 export default function FleetCompliance() {
     const [trucks, setTrucks] = useState([]);
+    const [fleetRecords, setFleetRecords] = useState([]);
     const [selectedTruckId, setSelectedTruckId] = useState('');
+    const [search, setSearch] = useState('');
+    const [statusFilter, setStatusFilter] = useState('ALL');
     const [documents, setDocuments] = useState([]);
     const [plateNumber, setPlateNumber] = useState('');
     const [model, setModel] = useState('');
@@ -32,9 +50,12 @@ export default function FleetCompliance() {
     useEffect(() => {
         let isCurrent = true;
 
-        api.get('/trucks')
+        api.get('/trucks/compliance/overview')
             .then((response) => {
-                if (isCurrent) setTrucks(response.data);
+                if (!isCurrent) return;
+                const records = response.data.trucks || [];
+                setFleetRecords(records);
+                setTrucks(records);
             })
             .catch((requestError) => {
                 if (isCurrent) setError(requestError.response?.data?.error || 'Failed to load trucks.');
@@ -76,8 +97,9 @@ export default function FleetCompliance() {
                 model,
                 capacity_tons: capacityTons
             });
-            const trucksResponse = await api.get('/trucks');
-            setTrucks(trucksResponse.data);
+            const overviewResponse = await api.get('/trucks/compliance/overview');
+            setFleetRecords(overviewResponse.data.trucks || []);
+            setTrucks(overviewResponse.data.trucks || []);
             setSelectedTruckId(String(response.data.truck.id));
             setPlateNumber('');
             setModel('');
@@ -99,8 +121,13 @@ export default function FleetCompliance() {
         setSaving(true);
         try {
             await api.post(`/trucks/${selectedTruckId}/compliance`, formData);
-            const response = await api.get(`/trucks/${selectedTruckId}/compliance`);
+            const [response, overviewResponse] = await Promise.all([
+                api.get(`/trucks/${selectedTruckId}/compliance`),
+                api.get('/trucks/compliance/overview')
+            ]);
             setDocuments(response.data);
+            setFleetRecords(overviewResponse.data.trucks || []);
+            setTrucks(overviewResponse.data.trucks || []);
             setDocType('');
             setCertificateNumber('');
             setIssueDate('');
@@ -143,8 +170,9 @@ export default function FleetCompliance() {
             setMessage(response.data.message);
             setWorkbook(null);
             setFileInputKey((key) => key + 1);
-            const trucksResponse = await api.get('/trucks');
-            setTrucks(trucksResponse.data);
+            const overviewResponse = await api.get('/trucks/compliance/overview');
+            setFleetRecords(overviewResponse.data.trucks || []);
+            setTrucks(overviewResponse.data.trucks || []);
         } catch (requestError) {
             setError(requestError.response?.data?.error || 'Failed to import trucks.');
             setImportErrors(requestError.response?.data?.errors || []);
@@ -152,6 +180,25 @@ export default function FleetCompliance() {
             setSaving(false);
         }
     };
+
+    const fleetRows = fleetRecords.map((truck) => {
+        const documents = truck.documents || [];
+        const activeDocuments = documents.filter((document) => document.is_active);
+        const status = getTruckComplianceStatus(documents);
+        const nextExpiry = activeDocuments
+            .filter((document) => document.compliance_status !== 'EXPIRED')
+            .sort((left, right) => String(left.expiry_date).localeCompare(String(right.expiry_date)))[0]?.expiry_date || null;
+        return { ...truck, documents, activeDocuments, status, nextExpiry };
+    });
+    const statusCounts = fleetRows.reduce((counts, truck) => ({
+        ...counts,
+        [truck.status]: (counts[truck.status] || 0) + 1
+    }), {});
+    const visibleFleet = fleetRows.filter((truck) => {
+        const matchesSearch = `${truck.plate_number} ${truck.model}`.toLowerCase().includes(search.trim().toLowerCase());
+        const matchesStatus = statusFilter === 'ALL' || truck.status === statusFilter;
+        return matchesSearch && matchesStatus;
+    });
 
     return (
         <main style={{ maxWidth: '1000px', margin: '30px auto', padding: '24px', fontFamily: 'sans-serif' }}>
@@ -239,17 +286,68 @@ export default function FleetCompliance() {
             </section>
 
             <section style={{ marginTop: '30px' }}>
-                <h2>Fleet vehicles</h2>
+                <h2>Fleet compliance overview</h2>
+                <p>Records are grouped by vehicle; expired, soon-due, and superseded certificates are distinguished so upcoming actions are visible.</p>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, margin: '14px 0' }}>
+                    {[
+                        ['Vehicles', fleetRows.length, '#1e293b'],
+                        ['Current', statusCounts.CURRENT || 0, '#166534'],
+                        ['Due within 30 days', statusCounts.DUE_SOON || 0, '#a16207'],
+                        ['Expired', statusCounts.EXPIRED || 0, '#b91c1c'],
+                        ['No active records', statusCounts.NO_RECORDS || 0, '#475569']
+                    ].map(([label, count, color]) => (
+                        <div key={label} style={{ border: '1px solid #d6d3c9', borderRadius: 8, padding: 12 }}>
+                            <div style={{ fontSize: 12, color: '#52665a' }}>{label}</div>
+                            <strong style={{ color, fontSize: 22 }}>{count}</strong>
+                        </div>
+                    ))}
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                    <input
+                        aria-label="Search fleet by plate or model"
+                        placeholder="Search plate or model"
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                        style={{ padding: 8, minWidth: 200 }}
+                    />
+                    <select aria-label="Filter fleet by compliance status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} style={{ padding: 8 }}>
+                        <option value="ALL">All compliance statuses</option>
+                        <option value="CURRENT">Current</option>
+                        <option value="DUE_SOON">Due within 30 days</option>
+                        <option value="EXPIRED">Expired</option>
+                        <option value="NO_RECORDS">No active records</option>
+                    </select>
+                </div>
                 {loading ? <p>Loading trucks...</p> : trucks.length === 0 ? <p>No trucks have been added.</p> : (
-                    <ul>
-                        {trucks.map((truck) => (
-                            <li key={truck.id}>
-                                <button type="button" onClick={() => setSelectedTruckId(String(truck.id))}>
-                                    {truck.plate_number} — {truck.model} ({truck.status})
-                                </button>
-                            </li>
-                        ))}
-                    </ul>
+                    <div style={{ overflowX: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', minWidth: 700 }}>
+                            <thead>
+                                <tr style={{ backgroundColor: '#f1f5f9' }}>
+                                    <th style={{ padding: 9 }}>Vehicle</th>
+                                    <th style={{ padding: 9 }}>Fleet status</th>
+                                    <th style={{ padding: 9 }}>Active records</th>
+                                    <th style={{ padding: 9 }}>Next expiry</th>
+                                    <th style={{ padding: 9 }}>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {visibleFleet.map((truck) => (
+                                    <tr key={truck.id} style={{ borderTop: '1px solid #e2e8f0' }}>
+                                        <td style={{ padding: 9 }}><strong>{truck.plate_number}</strong><div>{truck.model}</div></td>
+                                        <td style={{ padding: 9, color: truck.status === 'EXPIRED' ? '#b91c1c' : truck.status === 'DUE_SOON' ? '#a16207' : truck.status === 'CURRENT' ? '#166534' : '#475569' }}>
+                                            {complianceLabels[truck.status]}
+                                        </td>
+                                        <td style={{ padding: 9 }}>{truck.activeDocuments.length}</td>
+                                        <td style={{ padding: 9 }}>{truck.nextExpiry ? new Date(`${truck.nextExpiry}T00:00:00`).toLocaleDateString() : '—'}</td>
+                                        <td style={{ padding: 9 }}>
+                                            <button type="button" onClick={() => setSelectedTruckId(String(truck.id))}>View records</button>
+                                        </td>
+                                    </tr>
+                                ))}
+                                {visibleFleet.length === 0 && <tr><td colSpan="5" style={{ padding: 12 }}>No vehicles match these filters.</td></tr>}
+                            </tbody>
+                        </table>
+                    </div>
                 )}
             </section>
 
@@ -261,7 +359,7 @@ export default function FleetCompliance() {
                     <ul>
                         {documents.map((document) => (
                             <li key={document.id}>
-                                {document.doc_type} — {document.certificate_number} (expires {document.expiry_date}){' '}
+                                {document.doc_type} — {document.certificate_number} (expires {document.expiry_date}; {complianceLabels[document.compliance_status] || 'Superseded'}){' '}
                                 <button type="button" onClick={() => downloadDocument(document.cloud_file_url).catch((err) => setError(err.message || 'Failed to download certificate.'))}>Download certificate</button>
                             </li>
                         ))}

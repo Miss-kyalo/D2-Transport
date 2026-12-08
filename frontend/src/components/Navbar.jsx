@@ -2,8 +2,6 @@ import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
 import { STAFF_ROLES } from '../auth';
-import SocialsHub from './pages/SocialsHub';
-import ForensicAuditReport from './pages/ForensicAuditReport';
 
 export default function Navbar() {
     const location = useLocation();
@@ -50,6 +48,10 @@ export default function Navbar() {
 
                 {['PayrollAccountant', 'Boss'].includes(role) && (
                     <Link to="/payroll" style={{ color: '#e2e8f0', textDecoration: 'none', fontSize: '14px' }}>2026 Payroll</Link>
+                )}
+
+                {['Admin', 'Accounts_Payable'].includes(role) && (
+                    <Link to="/accounts-payable" style={{ color: '#e2e8f0', textDecoration: 'none', fontSize: '14px' }}>AP Audit</Link>
                 )}
 
                 {STAFF_ROLES.includes(role) && (
