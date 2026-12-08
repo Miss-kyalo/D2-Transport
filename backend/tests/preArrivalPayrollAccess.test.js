@@ -18,12 +18,16 @@ test('pre-arrival alerts retain the reporter and reported-for name and enforce r
         );
         INSERT INTO trucks VALUES (1, 'TEST-1', 'Test model');
         INSERT INTO users VALUES (1, 'reporting-driver'), (2, 'storekeeper');
+        ALTER TABLE trucks ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE driver_pre_arrival_alerts ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/control', require('../routes/preArrivalRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -66,12 +70,13 @@ test('pre-arrival alerts retain the reporter and reported-for name and enforce r
 test('Boss can read payroll but cannot change profiles or run payroll', async (t) => {
     const originalQuery = pool.query;
     pool.query = async (sql) => {
-        if (sql.includes('FROM users WHERE id')) return { rows: [{ id: 1, name: 'Employee' }] };
+        if (sql.replace(/\s+/g, ' ').includes('FROM users WHERE id')) return { rows: [{ id: 1, name: 'Employee' }] };
         return { rows: [] };
     };
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/hr', require('../routes/hrpayrollRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -97,16 +102,18 @@ test('staff statements use the authenticated user and deny access to others', as
     const queries = [];
     pool.query = async (sql, values) => {
         queries.push({ sql, values });
-        if (sql.includes('FROM users WHERE id')) {
+        const normalizedSql = sql.replace(/\s+/g, ' ');
+        if (normalizedSql.includes('FROM users WHERE id')) {
             return { rows: [{ id: values[0], name: 'Employee' }] };
         }
-        if (sql.includes('FROM payroll_records')) {
+        if (normalizedSql.includes('FROM payroll_records')) {
             return { rows: [{ id: 8, user_id: values[0], payroll_month: '2026-03', gross_pay: '1000.00' }] };
         }
         throw new Error('Unexpected query');
     };
     const token = mockSessions();
     const app = express();
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/hr', require('../routes/hrpayrollRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -123,8 +130,8 @@ test('staff statements use the authenticated user and deny access to others', as
     const statement = await response.json();
     assert.equal(statement.employee.id, 7);
     assert.equal(statement.records[0].user_id, 7);
-    assert.deepEqual(queries[0].values, [7]);
-    assert.deepEqual(queries[1].values, [7, '2026-%']);
+    assert.deepEqual(queries[0].values, [7, 'default_tenant']);
+    assert.deepEqual(queries[1].values, [7, 'default_tenant', '2026-%']);
     assert.equal(statement.ytd.gross_pay, 1000);
     assert.equal((await call('/payroll/my-statement?year=2026%25', driver)).status, 400);
     assert.equal((await call('/payroll/employee-statement/8?year=2026', driver)).status, 403);

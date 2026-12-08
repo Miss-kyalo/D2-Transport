@@ -58,10 +58,18 @@ test('uploaded records require authentication and record-specific authorization'
     await client.query('INSERT INTO trips VALUES ($1, $2)', [1, `/uploads/${tripFilename}`]);
     await client.query('INSERT INTO truck_compliance_docs VALUES ($1)', [`/uploads/${truckFilename}`]);
     await client.query('INSERT INTO inspection_pins_3d VALUES ($1)', [`/uploads/garage/${garageFilename}`]);
+    await client.query(`
+        ALTER TABLE employee_documents ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE truck_compliance_docs ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE trips ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE depot_licenses ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE inspection_pins_3d ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+    `);
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
     const token = mockSessions();
     const app = express();
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/uploads', require('../routes/privateUploadRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

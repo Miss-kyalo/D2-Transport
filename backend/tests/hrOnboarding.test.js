@@ -16,11 +16,12 @@ test('HR onboarding inserts aligned fields, normalizes identity, and enforces pa
             return {
                 rows: [{
                     id: 21,
-                    username: values[0],
-                    email: values[1],
-                    role: values[3],
-                    phone_number: values[5],
-                    onboarding_status: values[6]
+                    tenant_id: values[0],
+                    username: values[1],
+                    email: values[2],
+                    role: values[4],
+                    phone_number: values[6],
+                    onboarding_status: values[7]
                 }]
             };
         }
@@ -33,6 +34,7 @@ test('HR onboarding inserts aligned fields, normalizes identity, and enforces pa
 
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/hr', require('../routes/hrRoutes'));
     app.use('/hr', require('../routes/hrpayrollRoutes'));
     const server = await new Promise((resolve) => {
@@ -59,10 +61,10 @@ test('HR onboarding inserts aligned fields, normalizes identity, and enforces pa
     assert.equal(result.user.username, 'new.employee');
     assert.equal(result.user.email, 'new.employee@example.com');
     assert.equal(inserts.length, 1);
-    assert.equal(inserts[0].values.length, 10);
-    assert.equal([...inserts[0].sql.matchAll(/\$\d+/g)].length, 10);
-    assert.equal(inserts[0].values[3], 'PayrollAccountant');
-    assert.equal(inserts[0].values[6], 'Pending_HR');
+    assert.equal(inserts[0].values.length, 11);
+    assert.equal([...inserts[0].sql.matchAll(/\$\d+/g)].length, 11);
+    assert.equal(inserts[0].values[4], 'PayrollAccountant');
+    assert.equal(inserts[0].values[7], 'Pending_HR');
 
     for (const invalid of [
         { ...base, password: 'short' },

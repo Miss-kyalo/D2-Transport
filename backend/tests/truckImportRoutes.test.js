@@ -21,6 +21,7 @@ test('import requires fleet access and rejects existing plates without inserting
         release() {}
     });
     const app = express();
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/trucks', require('../routes/truckRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

@@ -51,6 +51,10 @@ test('gate-out records a complete EIR and inspection, while enforcing release ho
             (1, 'MSCU5284910', '40FT', 'MSC', 'USD', 'Available', 'Sound', 'Washed_Sanitized', FALSE, FALSE, TRUE, NULL, NULL),
             (2, 'MSCU5284921', '40FT', 'MSC', 'USD', 'Available', 'Sound', 'Washed_Sanitized', TRUE, FALSE, TRUE, NULL, NULL),
             (3, 'MSCU5284932', '40FT', 'MSC', 'USD', 'Available', 'Sound', 'Washed_Sanitized', FALSE, FALSE, TRUE, NULL, NULL);
+        ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE containers ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE container_inspections ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE container_movements ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
 
     const originalQuery = pool.query;
@@ -60,6 +64,7 @@ test('gate-out records a complete EIR and inspection, while enforcing release ho
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/depot', require('../routes/depotRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

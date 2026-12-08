@@ -24,6 +24,11 @@ test('garage part issues require an IN_REPAIR job and its own diagnosis pin', as
         INSERT INTO inventory_items VALUES (1, 5, 1);
         INSERT INTO stock_movements (item_id, job_card_id, movement_type, qty, actor_name)
         VALUES (1, 1, 'RESERVED', 1, 'Mechanic');
+        ALTER TABLE job_cards ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE inspection_pins_3d ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE inventory_items ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE stock_movements ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
 
     const originalQuery = pool.query;
@@ -33,6 +38,7 @@ test('garage part issues require an IN_REPAIR job and its own diagnosis pin', as
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/garage', require('../routes/legacyGarageRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

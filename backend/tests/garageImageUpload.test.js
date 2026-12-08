@@ -20,6 +20,11 @@ test('garage pin image upload validates ownership and serves the private attache
         CREATE TEMP TABLE trips (driver_id integer, delivery_note_url text);
         CREATE TEMP TABLE depot_licenses (document_url text);
         INSERT INTO inspection_pins_3d (id, job_card_id) VALUES (10, 4);
+        ALTER TABLE inspection_pins_3d ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE employee_documents ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE truck_compliance_docs ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE trips ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE depot_licenses ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
 
     const originalQuery = pool.query;
@@ -29,6 +34,7 @@ test('garage pin image upload validates ownership and serves the private attache
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/garage', require('../routes/legacyGarageRoutes'));
     app.use('/uploads', require('../routes/privateUploadRoutes'));
     const server = await new Promise((resolve) => {

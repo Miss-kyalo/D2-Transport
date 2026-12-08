@@ -16,12 +16,17 @@ test('finance overview and bank entry respect role boundaries and stay unreconci
             department_source text, description text, amount numeric(14,2), currency text, etims_ref text,
             reconciled boolean DEFAULT false, recorded_by integer, created_at timestamp DEFAULT now()
         );
+        ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE trips ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE invoices ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE bank_ledger_entries ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
     const createToken = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/control', require('../routes/controlFinanceRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

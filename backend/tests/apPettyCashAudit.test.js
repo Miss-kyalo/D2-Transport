@@ -48,6 +48,11 @@ test('AP petty cash audit enforces roles, eTIMS verification, and single AP link
         INSERT INTO petty_cash_requested_items
             (id, voucher_id, item_name, requested_quantity, expected_unit_price)
         VALUES (1, 4, 'Tyre', 2, 500);
+        ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE petty_cash_vouchers ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE petty_cash_requested_items ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE petty_cash_actual_items ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE accounts_payable ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
 
     const originalQuery = pool.query;
@@ -57,6 +62,7 @@ test('AP petty cash audit enforces roles, eTIMS verification, and single AP link
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/ap-audit', require('../routes/apPettyCashAuditRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

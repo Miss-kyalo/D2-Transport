@@ -69,20 +69,24 @@ test('migrations are applied once under one advisory lock and checksummed', asyn
     }
 });
 
-test('runner accepts only the pinned historical checksum for a known applied migration', async () => {
+test('runner accepts only pinned historical checksums for known applied migrations', async () => {
     const originalNodeEnv = process.env.NODE_ENV;
     const originalRole = process.env.APP_DB_USER;
     const originalPassword = process.env.APP_DB_PASSWORD;
     process.env.NODE_ENV = 'test';
     delete process.env.APP_DB_USER;
     delete process.env.APP_DB_PASSWORD;
-    const historicalChecksum = '2cd5b3d1ded981a0149b76ad90c26e0e61d09427922e4ed3d075683c2a18c975';
-    const filename = '005_depot_compliance.sql';
-    const database = fakePool({ preapplied: new Map([[filename, historicalChecksum]]) });
     try {
-        await migrate(database);
-        assert.equal(database.applied.get(filename), historicalChecksum);
-        assert.ok(database.calls.some(({ sql }) => sql === 'BEGIN'));
+        const historicalMigrations = [
+            ['005_depot_compliance.sql', '2cd5b3d1ded981a0149b76ad90c26e0e61d09427922e4ed3d075683c2a18c975'],
+            ['013_fleet_mileage_fuel.sql', 'e6ca279a795427415843a5fae19fcb59321412fabdb4289e023b237bf32ce20e']
+        ];
+        for (const [filename, historicalChecksum] of historicalMigrations) {
+            const database = fakePool({ preapplied: new Map([[filename, historicalChecksum]]) });
+            await migrate(database);
+            assert.equal(database.applied.get(filename), historicalChecksum);
+            assert.ok(database.calls.some(({ sql }) => sql === 'BEGIN'));
+        }
     } finally {
         if (originalNodeEnv === undefined) delete process.env.NODE_ENV;
         else process.env.NODE_ENV = originalNodeEnv;

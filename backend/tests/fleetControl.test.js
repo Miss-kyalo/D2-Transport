@@ -24,6 +24,12 @@ test('mileage and fuel retain valid readings, enforce roles and do not claim ver
         );
         INSERT INTO trucks VALUES (1, 'TEST-1'), (2, 'TEST-2');
         INSERT INTO trips VALUES (1, 1, 'TRIP-1', 'A', 'B', 'In-Transit');
+        ALTER TABLE trucks ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE trips ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE daily_fleet_mileage ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE fuel_reconciliations ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        CREATE UNIQUE INDEX temp_daily_fleet_mileage_tenant_unique
+            ON daily_fleet_mileage (tenant_id, log_date, truck_id);
     `);
     const originalQuery = pool.query;
     const originalConnect = pool.connect;
@@ -32,6 +38,7 @@ test('mileage and fuel retain valid readings, enforce roles and do not claim ver
     pool.connect = async () => ({ query: client.query.bind(client), release() {} });
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/control', require('../routes/fleetControlRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

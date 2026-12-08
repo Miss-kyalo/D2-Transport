@@ -19,6 +19,7 @@ test('legacy payroll data remains readable by its owner while all legacy mutatio
     const tokens = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/payroll', require('../routes/payrollRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -44,6 +45,6 @@ test('legacy payroll data remains readable by its owner while all legacy mutatio
     assert.equal((await call('/generate', 'PayrollAccountant', 'POST')).status, 410);
     assert.equal((await call('/5/acknowledge', 'Driver', 'PATCH')).status, 410);
     assert.equal((await call('/5/release', 'Accounts_Payable', 'PATCH')).status, 410);
-    assert.equal((await call('/generate', 'Admin', 'POST')).status, 403);
+    assert.equal((await call('/generate', 'Admin', 'POST')).status, 410);
     assert.equal(statements.length, 1);
 });

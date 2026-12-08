@@ -6,7 +6,8 @@ function mockSessions() {
     const sessions = new Map();
     const originalQuery = pool.query;
     pool.query = function (sql, values, ...rest) {
-        if (typeof sql === 'string' && sql.includes('FROM auth_sessions s JOIN users u')) {
+        const normalizedSql = typeof sql === 'string' ? sql.replace(/\s+/g, ' ').trim() : '';
+        if (normalizedSql.includes('FROM auth_sessions s JOIN users u')) {
             const user = sessions.get(values[0]);
             const rows = user && user.id === values[1] ? [user] : [];
             return Promise.resolve({ rows, rowCount: rows.length });

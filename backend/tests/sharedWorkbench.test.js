@@ -25,6 +25,13 @@ test('shared parts require storekeeper approval and issue stock once', async (t)
         INSERT INTO garage_work_orders VALUES (1, 'In Bay', NULL, NULL, 'KES', 100, 150, 1), (2, 'In Bay', NULL, NULL, 'USD', 0, 0, 2);
         INSERT INTO inventory_items VALUES (1, 'Fuel filter', 'FLT-1', 5, 0, 25.50);
         INSERT INTO users VALUES (1, 'mechanic', 'Mechanic'), (2, 'storekeeper', 'Storekeeper'), (3, 'driver', 'Driver');
+        ALTER TABLE garage_work_orders ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE job_cards ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE inspection_pins_3d ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE inventory_items ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE garage_part_requests ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        ALTER TABLE stock_movements ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
     const realConnect = pool.connect;
     const realQuery = pool.query;
@@ -33,6 +40,7 @@ test('shared parts require storekeeper approval and issue stock once', async (t)
     const token = mockSessions();
     const app = express();
     app.use(express.json());
+    app.use(require('../middleware/authMiddleware').verifyToken);
     app.use('/garage', require('../routes/sharedWorkbenchRoutes'));
     app.use('/garage', require('../routes/garageRoutes'));
     const server = await new Promise((resolve) => {

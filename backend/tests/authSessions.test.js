@@ -12,16 +12,22 @@ test('login sessions use current account permissions and logout revokes the toke
     await client.query(`
         CREATE TEMP TABLE users (
             id integer PRIMARY KEY, username text, password_hash text, role text,
-            company_name text, onboarding_status text
+            company_name text, onboarding_status text, tenant_id text DEFAULT 'default_tenant',
+            secondary_roles jsonb DEFAULT '[]', is_read_only_auditor boolean DEFAULT false,
+            garage_only_login boolean DEFAULT false
         );
         CREATE TEMP TABLE auth_sessions (
-            id uuid PRIMARY KEY, user_id integer, expires_at timestamptz, revoked_at timestamptz, mfa_verified boolean DEFAULT false
+            id uuid PRIMARY KEY, tenant_id text, user_id integer, expires_at timestamptz,
+            revoked_at timestamptz, mfa_verified boolean DEFAULT false
         );
         CREATE TEMP TABLE login_attempt_windows (
             key_hash text PRIMARY KEY, started_at timestamptz DEFAULT now(), attempts integer NOT NULL
         );
     `);
-    await client.query('INSERT INTO users VALUES (1, $1, $2, $3, NULL, $4)', ['staff', await bcrypt.hash('test-password-only', 4), 'Admin', 'Active']);
+    await client.query(
+        'INSERT INTO users (id, username, password_hash, role, company_name, onboarding_status) VALUES (1, $1, $2, $3, NULL, $4)',
+        ['staff', await bcrypt.hash('test-password-only', 4), 'Admin', 'Active']
+    );
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
     const app = express();
