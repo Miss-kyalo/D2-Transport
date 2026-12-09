@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
 
 test('pre-arrival alerts retain the reporter and reported-for name and enforce roles', async (t) => {
@@ -16,11 +17,20 @@ test('pre-arrival alerts retain the reporter and reported-for name and enforce r
             reported_for_name varchar(120), status varchar(25) DEFAULT 'Incoming',
             kit_prepared boolean DEFAULT false, prepared_by integer, created_at timestamp DEFAULT now()
         );
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY, tenant_id text, delegator_id integer,
+            delegatee_id integer, scope_type text, max_amount_kes numeric(14,2),
+            is_active boolean, starts_at timestamp, ends_at timestamp
+        );
         INSERT INTO trucks VALUES (1, 'TEST-1', 'Test model');
         INSERT INTO users VALUES (1, 'reporting-driver'), (2, 'storekeeper');
         ALTER TABLE trucks ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE driver_pre_arrival_alerts ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        INSERT INTO driver_pre_arrival_alerts
+            (truck_id, driver_id, current_odometer, fault_system, driver_description, requested_spares, reported_for_name, tenant_id)
+        VALUES
+            (1, 1, 200.0, 'Tyres', 'Other tenant alert', 'Tyre', 'Other tenant driver', 'other_tenant');
     `);
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
@@ -28,6 +38,7 @@ test('pre-arrival alerts retain the reporter and reported-for name and enforce r
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/control', require('../routes/preArrivalRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -59,6 +70,7 @@ test('pre-arrival alerts retain the reporter and reported-for name and enforce r
     const created = await call('/pre-arrival-alerts', 'Driver', 'POST', input);
     assert.equal(created.status, 201);
     const alerts = await call('/pre-arrival-alerts', 'Mechanic');
+    assert.equal(alerts.data.alerts.length, 1);
     assert.equal(alerts.data.alerts[0].reporter_name, 'reporting-driver');
     assert.equal(alerts.data.alerts[0].reported_for_name, 'Other driver');
     const path = `/pre-arrival-alerts/${created.data.id}/prep`;
@@ -70,6 +82,7 @@ test('pre-arrival alerts retain the reporter and reported-for name and enforce r
 test('Boss can read payroll but cannot change profiles or run payroll', async (t) => {
     const originalQuery = pool.query;
     pool.query = async (sql) => {
+        if (sql.replace(/\s+/g, ' ').includes('FROM ooo_delegations')) return { rows: [], rowCount: 0 };
         if (sql.replace(/\s+/g, ' ').includes('FROM users WHERE id')) return { rows: [{ id: 1, name: 'Employee' }] };
         return { rows: [] };
     };
@@ -77,6 +90,7 @@ test('Boss can read payroll but cannot change profiles or run payroll', async (t
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/hr', require('../routes/hrpayrollRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -101,8 +115,9 @@ test('staff statements use the authenticated user and deny access to others', as
     const originalQuery = pool.query;
     const queries = [];
     pool.query = async (sql, values) => {
-        queries.push({ sql, values });
         const normalizedSql = sql.replace(/\s+/g, ' ');
+        if (normalizedSql.includes('FROM ooo_delegations')) return { rows: [], rowCount: 0 };
+        queries.push({ sql, values });
         if (normalizedSql.includes('FROM users WHERE id')) {
             return { rows: [{ id: values[0], name: 'Employee' }] };
         }
@@ -114,6 +129,7 @@ test('staff statements use the authenticated user and deny access to others', as
     const token = mockSessions();
     const app = express();
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/hr', require('../routes/hrpayrollRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

@@ -1,6 +1,18 @@
 const DEFAULT_FUEL_RATE_L_PER_KM = 0.78;
 const MAX_PER_DIEM_PER_DAY_KES = 2000;
 
+function toOptionalFiniteNumber(value) {
+    if (value === null || value === undefined) return null;
+    if (typeof value === 'string' && value.trim() === '') return null;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : null;
+}
+
+function toSafeNumber(value, fallback = 0) {
+    const parsed = toOptionalFiniteNumber(value);
+    return parsed === null ? fallback : parsed;
+}
+
 function evaluateFuelReconciliation({
     distanceKm,
     lpoLiters,
@@ -9,34 +21,38 @@ function evaluateFuelReconciliation({
     lpoTotalCostKes,
     benchmarkRate = DEFAULT_FUEL_RATE_L_PER_KM,
     tolerancePercent = 5
-}) {
-    const dist = Number(distanceKm || 0);
-    const actualLit = actualLitersTaken !== null && actualLitersTaken !== undefined
-        ? Number(actualLitersTaken)
-        : null;
-    const expectedLiters = Number((dist * Number(benchmarkRate || DEFAULT_FUEL_RATE_L_PER_KM)).toFixed(2));
+} = {}) {
+    const dist = Math.max(0, toSafeNumber(distanceKm, 0));
+    const parsedRate = toSafeNumber(benchmarkRate, DEFAULT_FUEL_RATE_L_PER_KM);
+    const rate = parsedRate > 0 ? parsedRate : DEFAULT_FUEL_RATE_L_PER_KM;
+    const parsedTolerance = toSafeNumber(tolerancePercent, 5);
+    const tolerance = parsedTolerance >= 0 ? parsedTolerance : 5;
+
+    const actualLit = toOptionalFiniteNumber(actualLitersTaken);
+    const expectedLiters = Number((dist * rate).toFixed(2));
 
     const flags = [];
     if (actualLit !== null && expectedLiters > 0) {
         const diffLiters = Number((actualLit - expectedLiters).toFixed(2));
         const diffPct = Number(((Math.abs(diffLiters) / expectedLiters) * 100).toFixed(2));
-        if (diffPct > tolerancePercent) {
-            flags.push(`Fuel burn variance (${diffLiters > 0 ? '+' : ''}${diffLiters} L / ${diffPct}%) exceeds ${tolerancePercent}% tolerance on ${benchmarkRate} L/km benchmark.`);
+        if (diffPct > tolerance) {
+            flags.push(
+                `Fuel burn variance (${diffLiters > 0 ? '+' : ''}${diffLiters} L / ${diffPct}%) exceeds ${tolerance}% tolerance on ${rate} L/km benchmark.`
+            );
         }
     }
 
-    if (
-        invoiceAmountKes !== null &&
-        invoiceAmountKes !== undefined &&
-        lpoTotalCostKes !== null &&
-        lpoTotalCostKes !== undefined &&
-        Math.abs(Number(invoiceAmountKes) - Number(lpoTotalCostKes)) > 0.01
-    ) {
-        flags.push(`Supplier invoice (KES ${Number(invoiceAmountKes).toFixed(2)}) does not match LPO total (KES ${Number(lpoTotalCostKes).toFixed(2)}).`);
+    const invoiceAmt = toOptionalFiniteNumber(invoiceAmountKes);
+    const lpoAmt = toOptionalFiniteNumber(lpoTotalCostKes);
+    if (invoiceAmt !== null && lpoAmt !== null && Math.abs(invoiceAmt - lpoAmt) > 0.01) {
+        flags.push(
+            `Supplier invoice (KES ${invoiceAmt.toFixed(2)}) does not match LPO total (KES ${lpoAmt.toFixed(2)}).`
+        );
     }
 
     return {
-        benchmark_rate_l_per_km: Number(benchmarkRate || DEFAULT_FUEL_RATE_L_PER_KM),
+        benchmark_rate_l_per_km: rate,
+        lpo_liters: toOptionalFiniteNumber(lpoLiters),
         expected_liters: expectedLiters,
         actual_liters_taken: actualLit,
         discrepancy_flagged: flags.length > 0,
@@ -45,6 +61,7 @@ function evaluateFuelReconciliation({
 }
 
 function calculateTripDays(arrivalDate, offloadDate) {
+    if (!arrivalDate || !offloadDate) return 1;
     const start = new Date(arrivalDate);
     const end = new Date(offloadDate);
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
@@ -65,12 +82,14 @@ function evaluateMileageVoucher({
     receiverSignedAt,
     apSignedAt,
     isMassRelease = false
-}) {
+} = {}) {
     const tripDays = calculateTripDays(arrivalDate, offloadDate);
-    const effectiveDays = apAdjustedDays !== null && apAdjustedDays !== undefined
-        ? Math.max(1, Number(apAdjustedDays))
+    const parsedAdjustedDays = toOptionalFiniteNumber(apAdjustedDays);
+    const effectiveDays = parsedAdjustedDays !== null
+        ? Math.max(1, Math.floor(parsedAdjustedDays))
         : tripDays;
-    const rate = Number(dailyRateKes || 0);
+
+    const rate = Math.max(0, toSafeNumber(dailyRateKes, 0));
     const over2000Flag = rate > MAX_PER_DIEM_PER_DAY_KES;
     const totalAmountKes = Number((effectiveDays * rate).toFixed(2));
 

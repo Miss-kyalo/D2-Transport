@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
 
 test('shared parts require storekeeper approval and issue stock once', async (t) => {
@@ -20,6 +21,11 @@ test('shared parts require storekeeper approval and issue stock once', async (t)
             unit_cost_at_issue numeric(12,2)
         );
         CREATE TEMP TABLE stock_movements (item_id bigint, work_order_id integer, movement_type text, qty integer, inspection_pin_id integer, actor_name text);
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY, tenant_id text, delegator_id integer,
+            delegatee_id integer, scope_type text, max_amount_kes numeric(14,2),
+            is_active boolean, starts_at timestamp, ends_at timestamp
+        );
         INSERT INTO job_cards (id, job_number, status) VALUES (1, 'JC-1', 'IN_REPAIR'), (2, 'JC-2', 'IN_REPAIR');
         INSERT INTO inspection_pins_3d VALUES (1, 1, 'DIAGNOSIS', 'front_brake', 'HIGH', 'Brake fault', 1), (2, 2, 'DIAGNOSIS', 'front_brake', 'HIGH', 'Brake fault', 1);
         INSERT INTO garage_work_orders VALUES (1, 'In Bay', NULL, NULL, 'KES', 100, 150, 1), (2, 'In Bay', NULL, NULL, 'USD', 0, 0, 2);
@@ -32,6 +38,9 @@ test('shared parts require storekeeper approval and issue stock once', async (t)
         ALTER TABLE users ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE garage_part_requests ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE stock_movements ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        INSERT INTO job_cards (id, job_number, status, tenant_id) VALUES (3, 'JC-3', 'IN_REPAIR', 'other_tenant');
+        INSERT INTO garage_work_orders (id, status, driver_id, assigned_mechanic_id, billing_currency, parts_cost, total_estimate, job_card_id, tenant_id)
+        VALUES (3, 'In Bay', NULL, NULL, 'KES', 0, 0, 3, 'other_tenant');
     `);
     const realConnect = pool.connect;
     const realQuery = pool.query;
@@ -41,6 +50,7 @@ test('shared parts require storekeeper approval and issue stock once', async (t)
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/garage', require('../routes/sharedWorkbenchRoutes'));
     app.use('/garage', require('../routes/garageRoutes'));
     const server = await new Promise((resolve) => {
@@ -105,4 +115,7 @@ test('shared parts require storekeeper approval and issue stock once', async (t)
     assert.equal((await call(`/shared-workbench/parts/${foreign.data.request.id}`, keeper, 'PATCH', { action: 'reserve' })).status, 200);
     assert.equal((await call(`/shared-workbench/parts/${foreign.data.request.id}`, keeper, 'PATCH', { action: 'issue', inspection_pin_id: 2 })).status, 409);
     assert.deepEqual((await client.query('SELECT qty_on_hand, qty_reserved FROM inventory_items WHERE id = 1')).rows[0], { qty_on_hand: 3, qty_reserved: 1 });
+
+    const crossTenant = await call('/shared-workbench/3/parts', mechanic, 'POST', { item_id: 1, qty: 1 });
+    assert.ok([403, 404].includes(crossTenant.status));
 });

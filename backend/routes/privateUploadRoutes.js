@@ -1,7 +1,9 @@
+const fs = require('fs');
 const express = require('express');
 const path = require('path');
 const pool = require('../config/db');
 const { verifyToken } = require('../middleware/authMiddleware');
+const { writeAuditLog } = require('../middleware/domainAccessMiddleware');
 
 const router = express.Router();
 const uploadRoot = path.resolve(__dirname, '../uploads');
@@ -15,24 +17,50 @@ function resolveRoles(req) {
     return req.user?.role ? [req.user.role] : [];
 }
 
+function sanitizeTenantSegment(tenantId) {
+    const safe = String(tenantId || 'default_tenant').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    return safe || 'default_tenant';
+}
+
+function resolveDiskPath(baseDir, tenantId, filename) {
+    const tenantDir = path.resolve(baseDir, sanitizeTenantSegment(tenantId));
+    const tenantCandidate = path.resolve(tenantDir, filename);
+    if (tenantCandidate.startsWith(`${tenantDir}${path.sep}`) && fs.existsSync(tenantCandidate)) {
+        return tenantCandidate;
+    }
+
+    const flatCandidate = path.resolve(baseDir, filename);
+    if (flatCandidate.startsWith(`${baseDir}${path.sep}`)) {
+        return flatCandidate;
+    }
+
+    return null;
+}
+
 router.use(verifyToken);
 
 async function download(req, res, scope = 'root') {
     const folder = scope === 'root' ? '' : scope;
     const depot = scope === 'depot';
     const filename = req.params.filename;
-    if (!filename || filename === '.' || filename === '..' || path.basename(filename) !== filename || filename.includes('\\')) {
+    if (
+        !filename ||
+        filename === '.' ||
+        filename === '..' ||
+        path.basename(filename) !== filename ||
+        filename.includes('\\')
+    ) {
         return res.status(404).json({ error: 'Document not found.' });
     }
 
-    const resolvedFile = path.resolve(uploadRoot, folder, filename);
     const baseDir = path.resolve(uploadRoot, folder);
-    if (!resolvedFile.startsWith(`${baseDir}${path.sep}`)) {
-        return res.status(404).json({ error: 'Document not found.' });
-    }
-
     const tenantId = resolveTenant(req);
     const roles = resolveRoles(req);
+    const resolvedFile = resolveDiskPath(baseDir, tenantId, filename);
+    if (!resolvedFile) {
+        return res.status(404).json({ error: 'Document not found.' });
+    }
+
     const hasRole = (...allowed) => roles.some((r) => allowed.includes(r));
     const url = `/uploads/${folder ? `${folder}/` : ''}${filename}`;
 
@@ -81,6 +109,17 @@ async function download(req, res, scope = 'root') {
         if (!permitted.rowCount) {
             return res.status(404).json({ error: 'Document not found.' });
         }
+
+        await writeAuditLog(pool, {
+            tenantId,
+            actorId: req.user.id,
+            actorRoles: roles,
+            action: 'PRIVATE_DOCUMENT_ACCESSED',
+            entityType: depot ? 'depot_licenses' : 'private_uploads',
+            entityId: filename,
+            reason: `Accessed private upload ${url}`,
+            payload: { scope, url }
+        });
 
         res.set({
             'Cache-Control': 'private, no-store',

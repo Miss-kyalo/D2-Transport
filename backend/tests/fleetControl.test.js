@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
 
 test('mileage and fuel retain valid readings, enforce roles and do not claim verification', async (t) => {
@@ -14,13 +15,18 @@ test('mileage and fuel retain valid readings, enforce roles and do not claim ver
             id serial PRIMARY KEY, log_date date, truck_id integer REFERENCES trucks(id),
             opening_km numeric(12,1), closing_km numeric(12,1),
             distance_km numeric GENERATED ALWAYS AS (closing_km - opening_km) STORED,
-            yard_status text, recorded_by integer, UNIQUE(log_date, truck_id)
+            yard_status text, recorded_by integer
         );
         CREATE TEMP TABLE fuel_reconciliations (
             id serial PRIMARY KEY, fuel_date date, truck_id integer REFERENCES trucks(id), trip_id integer REFERENCES trips(id),
             station_name text, card_reference text, etims_invoice_no text, litres numeric, price_per_litre numeric,
             total_amount numeric, odometer_reading numeric, km_since_last_fill numeric, km_per_litre numeric,
             audit_status text, flag_reason text, recorded_by integer
+        );
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY, tenant_id text, delegator_id integer,
+            delegatee_id integer, scope_type text, max_amount_kes numeric(14,2),
+            is_active boolean, starts_at timestamp, ends_at timestamp
         );
         INSERT INTO trucks VALUES (1, 'TEST-1'), (2, 'TEST-2');
         INSERT INTO trips VALUES (1, 1, 'TRIP-1', 'A', 'B', 'In-Transit');
@@ -39,6 +45,7 @@ test('mileage and fuel retain valid readings, enforce roles and do not claim ver
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/control', require('../routes/fleetControlRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

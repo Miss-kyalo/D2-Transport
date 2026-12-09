@@ -29,36 +29,48 @@ function makeMockRes() {
     return res;
 }
 
-test('Read_Only_Auditor is blocked from write methods', () => {
-    const req = {
-        method: 'POST',
-        isAuditor: true
-    };
-    const res = makeMockRes();
-    let nextCalled = false;
-
-    enforceReadOnlyAuditor(req, res, () => {
-        nextCalled = true;
+test('Read_Only_Auditor can read but is blocked from write methods', () => {
+    const readReq = { method: 'GET', isAuditor: true };
+    const readRes = makeMockRes();
+    let readNextCalled = false;
+    enforceReadOnlyAuditor(readReq, readRes, () => {
+        readNextCalled = true;
     });
+    assert.equal(readNextCalled, true);
 
-    assert.equal(nextCalled, false);
-    assert.equal(res.statusCode, 403);
+    const writeReq = { method: 'POST', isAuditor: true };
+    const writeRes = makeMockRes();
+    let writeNextCalled = false;
+    enforceReadOnlyAuditor(writeReq, writeRes, () => {
+        writeNextCalled = true;
+    });
+    assert.equal(writeNextCalled, false);
+    assert.equal(writeRes.statusCode, 403);
 });
 
-test('Garage-only login is blocked from non-garage routes', () => {
-    const req = {
+test('Garage-only login can access garage routes but is blocked from non-garage routes', () => {
+    const allowedReq = {
+        originalUrl: '/api/garage/inspections',
+        user: { garage_only_login: true }
+    };
+    const allowedRes = makeMockRes();
+    let allowedNextCalled = false;
+    enforceGarageIsolatedLogin(allowedReq, allowedRes, () => {
+        allowedNextCalled = true;
+    });
+    assert.equal(allowedNextCalled, true);
+
+    const blockedReq = {
         originalUrl: '/api/finance/ar/overview',
         user: { garage_only_login: true }
     };
-    const res = makeMockRes();
-    let nextCalled = false;
-
-    enforceGarageIsolatedLogin(req, res, () => {
-        nextCalled = true;
+    const blockedRes = makeMockRes();
+    let blockedNextCalled = false;
+    enforceGarageIsolatedLogin(blockedReq, blockedRes, () => {
+        blockedNextCalled = true;
     });
-
-    assert.equal(nextCalled, false);
-    assert.equal(res.statusCode, 403);
+    assert.equal(blockedNextCalled, false);
+    assert.equal(blockedRes.statusCode, 403);
 });
 
 test('Arrival on Day 1 and offload on Day 2 equals 2 trip days and holds release until all 3 sign', () => {

@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { GoogleGenAI } = require('@google/genai');
+const { GoogleGenAI, Type } = require('@google/genai');
 const pool = require('../config/db');
 const {
   requireAnyDomainRole,
@@ -17,6 +17,50 @@ const ALLOWED_INSPECT_ROLES = [
   'Auditor',
 ];
 
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_MODES = new Set(['FAULT_CODE', 'PART_LABEL']);
+
+const PART_LABEL_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    part_name: { type: Type.STRING },
+    oem_number: { type: Type.STRING },
+    aftermarket_numbers: { type: Type.ARRAY, items: { type: Type.STRING } },
+    batch_or_serial: { type: Type.STRING },
+    brand_guess: { type: Type.STRING },
+    summary: { type: Type.STRING },
+  },
+  required: ['part_name', 'summary'],
+};
+
+const FAULT_CODE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    fault_codes: { type: Type.ARRAY, items: { type: Type.STRING } },
+    likely_system: { type: Type.STRING },
+    possible_causes: { type: Type.ARRAY, items: { type: Type.STRING } },
+    suggested_parts: { type: Type.ARRAY, items: { type: Type.STRING } },
+    severity_suggestion: {
+      type: Type.STRING,
+      enum: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'],
+    },
+    summary: { type: Type.STRING },
+  },
+  required: ['fault_codes', 'likely_system', 'severity_suggestion', 'summary'],
+};
+
+function normalizeBase64Payload(rawBase64) {
+  if (typeof rawBase64 !== 'string') return '';
+  const trimmed = rawBase64.trim();
+  const match = trimmed.match(/^data:image\/(?:jpeg|png|webp);base64,(.+)$/i);
+  return (match ? match[1] : trimmed).replace(/\s+/g, '');
+}
+
+function escapeLikePattern(term) {
+  const cleaned = String(term).trim().slice(0, 80).replace(/[%_\\]/g, '\\$&');
+  return `%${cleaned}%`;
+}
+
 router.post(
   '/inspect-image',
   requireAnyDomainRole(...ALLOWED_INSPECT_ROLES),
@@ -32,12 +76,13 @@ router.post(
       notes = null,
     } = req.body || {};
 
+    const cleanBase64 = normalizeBase64Payload(image_base64);
+
     if (
-      typeof image_base64 !== 'string' ||
-      image_base64.length === 0 ||
-      image_base64.length > 9_000_000 ||
-      !['image/jpeg', 'image/png', 'image/webp'].includes(mime_type) ||
-      !['FAULT_CODE', 'PART_LABEL'].includes(mode)
+      !cleanBase64 ||
+      cleanBase64.length > 9_000_000 ||
+      !ALLOWED_MIME_TYPES.has(mime_type) ||
+      !ALLOWED_MODES.has(mode)
     ) {
       return res.status(400).json({
         error: 'A supported image, MIME type, and inspection mode are required.',
@@ -48,24 +93,27 @@ router.post(
       return res.status(500).json({ error: 'GEMINI_API_KEY is not configured' });
     }
 
-    const promptText =
-      mode === 'PART_LABEL'
-        ? [
-            'Extract part details from this heavy commercial truck/trailer part label or box photo.',
-            vehicle_make ? `Vehicle context make: ${vehicle_make}.` : '',
-            notes ? `Mechanic/storekeeper notes: ${notes}.` : '',
-            'Return strict JSON with keys: part_name, oem_number, aftermarket_numbers (array), batch_or_serial, brand_guess, summary.',
-          ]
-            .filter(Boolean)
-            .join(' ')
-        : [
-            'Inspect this heavy-duty commercial truck/trailer fault display, diagnostic readout, or component photo.',
-            vehicle_make ? `Vehicle make: ${vehicle_make}.` : '',
-            notes ? `Mechanic notes: ${notes}.` : '',
-            'Return strict JSON with keys: fault_codes (array), likely_system, possible_causes (array), suggested_parts (array of part names/numbers), severity_suggestion (LOW|MEDIUM|HIGH|CRITICAL), summary.',
-          ]
-            .filter(Boolean)
-            .join(' ');
+    const safeMake = typeof vehicle_make === 'string' ? vehicle_make.trim().slice(0, 80) : '';
+    const safeNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : '';
+
+    const isPartLabel = mode === 'PART_LABEL';
+    const promptText = isPartLabel
+      ? [
+          'Extract part details from this heavy commercial truck/trailer part label or box photo.',
+          safeMake ? `Vehicle context make: ${safeMake}.` : '',
+          safeNotes ? `Mechanic/storekeeper notes: ${safeNotes}.` : '',
+          'Return strict JSON with keys: part_name, oem_number, aftermarket_numbers (array), batch_or_serial, brand_guess, summary.',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : [
+          'Inspect this heavy-duty commercial truck/trailer fault display, diagnostic readout, or component photo.',
+          safeMake ? `Vehicle make: ${safeMake}.` : '',
+          safeNotes ? `Mechanic notes: ${safeNotes}.` : '',
+          'Return strict JSON with keys: fault_codes (array), likely_system, possible_causes (array), suggested_parts (array of part names/numbers), severity_suggestion (LOW|MEDIUM|HIGH|CRITICAL), summary.',
+        ]
+          .filter(Boolean)
+          .join(' ');
 
     try {
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -74,7 +122,7 @@ router.post(
         contents: [
           {
             inlineData: {
-              data: image_base64,
+              data: cleanBase64,
               mimeType: mime_type,
             },
           },
@@ -82,6 +130,7 @@ router.post(
         ],
         config: {
           responseMimeType: 'application/json',
+          responseSchema: isPartLabel ? PART_LABEL_SCHEMA : FAULT_CODE_SCHEMA,
           temperature: 0.2,
         },
       });
@@ -99,10 +148,12 @@ router.post(
         ...(Array.isArray(parsed.aftermarket_numbers) ? parsed.aftermarket_numbers : []),
         ...(Array.isArray(parsed.suggested_parts) ? parsed.suggested_parts : []),
         parsed.part_name,
-      ].filter(Boolean);
+      ]
+        .filter((term) => typeof term === 'string' && term.trim().length > 0)
+        .slice(0, 12);
 
       if (candidateTerms.length > 0) {
-        const patterns = candidateTerms.map((term) => `%${String(term).trim()}%`);
+        const patterns = candidateTerms.map(escapeLikePattern);
         const invRes = await pool.query(
           `SELECT id, sku, part_name, category, oem_number, aftermarket_equivalents,
                   qty_on_hand, qty_reserved, (qty_on_hand - qty_reserved) AS qty_available,
@@ -110,9 +161,9 @@ router.post(
            FROM inventory_items
            WHERE tenant_id = $2
              AND (
-               part_name ILIKE ANY($1::text[])
-               OR COALESCE(oem_number, '') ILIKE ANY($1::text[])
-               OR aftermarket_equivalents::text ILIKE ANY($1::text[])
+               part_name ILIKE ANY($1::text[]) ESCAPE '\\'
+               OR COALESCE(oem_number, '') ILIKE ANY($1::text[]) ESCAPE '\\'
+               OR aftermarket_equivalents::text ILIKE ANY($1::text[]) ESCAPE '\\'
              )
            LIMIT 10`,
           [patterns, tenantId]
@@ -127,11 +178,11 @@ router.post(
         action: 'GARAGE_AI_INSPECT_IMAGE',
         entityType: 'garage_ai_inspection',
         entityId: null,
-        reason: notes || null,
+        reason: safeNotes || null,
         payload: {
           mode,
           mime_type,
-          vehicle_make,
+          vehicle_make: safeMake || null,
           matched_count: matchedInventory.length,
         },
       });

@@ -7,6 +7,9 @@ require('./config/jwtSecret')();
 if (process.env.EMAIL_MFA_ENABLED && !['true', 'false'].includes(process.env.EMAIL_MFA_ENABLED)) {
     throw new Error('EMAIL_MFA_ENABLED must be true or false.');
 }
+if (process.env.SMS_MFA_ENABLED && !['true', 'false'].includes(process.env.SMS_MFA_ENABLED)) {
+    throw new Error('SMS_MFA_ENABLED must be true or false.');
+}
 
 const authRoutes = require('./routes/authRoutes');
 const hrRoutes = require('./routes/hrRoutes');
@@ -24,6 +27,7 @@ const controlFinanceRoutes = require('./routes/controlFinanceRoutes');
 const inventoryFinanceRoutes = require('./routes/inventoryFinanceRoutes');
 const privateUploadRoutes = require('./routes/privateUploadRoutes');
 const aiRoutes = require('./routes/aiRoutes');
+const aiReconciliationRoutes = require('./routes/aiReconciliationRoutes');
 const bossAdvisorLifespanRoutes = require('./routes/bossAdvisorLifespanRoutes');
 const apPettyCashAuditRoutes = require('./routes/apPettyCashAuditRoutes');
 const socialsAuditRoutes = require('./routes/socialsAuditRoutes');
@@ -31,6 +35,7 @@ const socialsAuditRoutes = require('./routes/socialsAuditRoutes');
 const bossExecutiveRoutes = require('./routes/bossExecutiveRoutes');
 const middlemanAndClientRoutes = require('./routes/middlemanAndClientRoutes');
 const apFuelVoucherRoutes = require('./routes/apFuelVoucherRoutes');
+const fuelStatementRoutes = require('./routes/fuelStatementRoutes');
 const hrPayrollHandoverRoutes = require('./routes/hrPayrollHandoverRoutes');
 const arAndAuditorRoutes = require('./routes/arAndAuditorRoutes');
 const payrollExcelAndQuickBooksRoutes = require('./routes/payrollExcelAndQuickBooksRoutes');
@@ -44,9 +49,17 @@ const {
     enforceReadOnlyAuditor,
     enforceGarageIsolatedLogin
 } = require('./middleware/domainAccessMiddleware');
-const { blockLockedPeriodMutations } = require('./middleware/periodLockGuard');
+const {
+    blockLockedPeriodMutations,
+    resolveFuelStatementPeriodMonth
+} = require('./middleware/periodLockGuard');
+const { createReconciliationAiAssistFn } = require('./utils/reconciliationAiAdapter');
 const pool = require('./config/db');
 const { createCorsMiddleware } = require('./config/corsPolicy');
+
+function resolveTenant(req) {
+    return req?.tenantId || req?.user?.tenant_id || req?.headers?.['x-tenant-id'] || 'default_tenant';
+}
 
 async function resolvePettyCashVoucherPeriod(req) {
     const pathname = (req.originalUrl || '').split('?')[0];
@@ -64,14 +77,16 @@ async function resolvePettyCashVoucherPeriod(req) {
         `SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month
          FROM petty_cash_vouchers
          WHERE id = $1 AND tenant_id = $2`,
-        [match[1], req.tenantId]
+        [match[1], resolveTenant(req)]
     );
     return result.rows[0]?.period_month || null;
 }
 
 const app = express();
+app.locals.reconciliationAiAssistFn = createReconciliationAiAssistFn();
+
 const authenticateTripRoutes = createAuthExceptPaths(authMiddleware, [
-    /^\/api\/trips\/public\/track\/DFL-[0-9A-F]{32}$/i
+    /^\/api\/trips\/public\/track\/DFL-[0-9A-F]{6,32}$/i
 ]);
 const authenticateSocialRoutes = createAuthExceptPaths(authMiddleware, [
     /^\/api\/audit-socials\/public-reviews$/
@@ -148,12 +163,33 @@ app.use(
                 `SELECT TO_CHAR(created_at, 'YYYY-MM') AS period_month
                  FROM fuel_lpos
                  WHERE id = $1 AND tenant_id = $2`,
-                [match[1], req.tenantId]
+                [match[1], resolveTenant(req)]
             );
             return result.rows[0]?.period_month || null;
         }
     }),
     apFuelVoucherRoutes
+);
+app.use(
+    '/api/fuel-statements',
+    authMiddleware,
+    attachDomainContext,
+    enforceGarageIsolatedLogin,
+    enforceReadOnlyAuditor,
+    blockLockedPeriodMutations({
+        allowAdminOverride: true,
+        resolvePeriodMonth: resolveFuelStatementPeriodMonth
+    }),
+    fuelStatementRoutes
+);
+app.use(
+    '/api/ai-reconcile',
+    authMiddleware,
+    attachDomainContext,
+    enforceGarageIsolatedLogin,
+    enforceReadOnlyAuditor,
+    blockLockedPeriodMutations({ allowAdminOverride: true }),
+    aiReconciliationRoutes
 );
 app.use('/api/workspace', authenticateWorkspaceRoutes, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), hrPayrollHandoverRoutes);
 app.use('/api/finance', authMiddleware, attachDomainContext, enforceGarageIsolatedLogin, enforceReadOnlyAuditor, blockLockedPeriodMutations({ allowAdminOverride: true }), arAndAuditorRoutes);
@@ -163,6 +199,9 @@ app.use('/api/admin/access', authMiddleware, attachDomainContext, enforceGarageI
 
 app.use((error, _req, res, next) => {
     if (res.headersSent) return next(error);
+    if (error.message === 'Only .xlsx spreadsheet files are allowed.') {
+        return res.status(400).json({ error: error.message });
+    }
     if (error instanceof multer.MulterError) {
         if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Document must be 10 MB or smaller.' });
         return res.status(400).json({ error: 'Invalid document upload.' });

@@ -32,19 +32,28 @@ async function verifyToken(req, res, next) {
         return res.status(403).json({ error: 'Invalid or expired token.' });
     }
 
+    const mfaRequired = process.env.EMAIL_MFA_ENABLED === 'true' || process.env.SMS_MFA_ENABLED === 'true';
+
     try {
         const result = await pool.query(
             `SELECT u.id, u.username, u.role, u.company_name,
-                    u.tenant_id, u.secondary_roles, u.is_read_only_auditor, u.garage_only_login
+                    COALESCE(s.tenant_id, u.tenant_id, 'default_tenant') AS tenant_id,
+                    u.secondary_roles, u.is_read_only_auditor, u.garage_only_login
              FROM auth_sessions s
-             JOIN users u ON u.id = s.user_id
+             JOIN users u ON u.id = s.user_id AND u.tenant_id = s.tenant_id
              WHERE s.id = $1
                AND s.user_id = $2
+               AND ($3::text IS NULL OR s.tenant_id = $3)
                AND s.revoked_at IS NULL
                AND s.expires_at > NOW()
                AND (u.onboarding_status IS NULL OR u.onboarding_status = 'Active')
-               AND (NOT $3::boolean OR u.role IN ('Manufacturer', 'Client', 'SpotClient') OR s.mfa_verified = TRUE)`,
-            [claims.sid, claims.id, process.env.EMAIL_MFA_ENABLED === 'true']
+               AND (NOT $4::boolean OR u.role IN ('Manufacturer', 'Client', 'SpotClient') OR s.mfa_verified = TRUE)`,
+            [
+                claims.sid,
+                claims.id,
+                typeof claims.tenant_id === 'string' && claims.tenant_id.trim() ? claims.tenant_id.trim() : null,
+                mfaRequired
+            ]
         );
 
         if (!result.rowCount) {
@@ -53,6 +62,7 @@ async function verifyToken(req, res, next) {
 
         const userRow = { ...result.rows[0], session_id: claims.sid };
         req.user = userRow;
+        req.tenantId = userRow.tenant_id;
         req.userRoles = getEffectiveRoles(userRow);
         req.isAuditor = req.userRoles.includes('Auditor') || Boolean(userRow.is_read_only_auditor);
         return next();

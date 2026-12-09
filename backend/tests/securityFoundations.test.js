@@ -7,6 +7,7 @@ const express = require('express');
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
 const jwtSecret = require('../config/jwtSecret');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 
 test('JWT secrets are required and production rejects weak defaults', () => {
     const originalSecret = process.env.JWT_SECRET;
@@ -38,10 +39,12 @@ test('uploaded records require authentication and record-specific authorization'
     const truckFile = path.join(__dirname, '../uploads', truckFilename);
     const garageFilename = `security-garage-${randomUUID()}.png`;
     const garageFile = path.join(__dirname, '../uploads/garage', garageFilename);
+    const foreignFilename = `security-foreign-${randomUUID()}.txt`;
+    const foreignFile = path.join(__dirname, '../uploads', foreignFilename);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.mkdir(path.dirname(depotFile), { recursive: true });
     await fs.mkdir(path.dirname(garageFile), { recursive: true });
-    for (const target of [file, depotFile, tripFile, truckFile, garageFile]) {
+    for (const target of [file, depotFile, tripFile, truckFile, garageFile, foreignFile]) {
         await fs.writeFile(target, 'private document', { flag: 'wx' });
         t.after(() => fs.unlink(target));
     }
@@ -52,6 +55,17 @@ test('uploaded records require authentication and record-specific authorization'
         CREATE TEMP TABLE trips (driver_id integer, delivery_note_url text);
         CREATE TEMP TABLE depot_licenses (document_url text);
         CREATE TEMP TABLE inspection_pins_3d (media_url text);
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY, tenant_id text, delegator_id integer,
+            delegatee_id integer, scope_type text, max_amount_kes numeric(14,2),
+            is_active boolean, starts_at timestamp, ends_at timestamp
+        );
+        CREATE TEMP TABLE immutable_audit_logs (
+            id bigserial PRIMARY KEY, tenant_id text, actor_id integer,
+            actor_roles jsonb, action text, entity_type text,
+            entity_id text, reason text, payload jsonb,
+            created_at timestamptz DEFAULT now()
+        );
     `);
     await client.query('INSERT INTO employee_documents VALUES ($1, $2)', [1, `/uploads/${filename}`]);
     await client.query('INSERT INTO depot_licenses VALUES ($1)', [`/uploads/depot/${filename}`]);
@@ -65,11 +79,16 @@ test('uploaded records require authentication and record-specific authorization'
         ALTER TABLE depot_licenses ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE inspection_pins_3d ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
     `);
+    await client.query(
+        'INSERT INTO employee_documents (user_id, file_url, tenant_id) VALUES ($1, $2, $3)',
+        [1, `/uploads/${foreignFilename}`, 'other_tenant']
+    );
     const originalQuery = pool.query;
     pool.query = client.query.bind(client);
     const token = mockSessions();
     const app = express();
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/uploads', require('../routes/privateUploadRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -94,6 +113,7 @@ test('uploaded records require authentication and record-specific authorization'
     assert.equal(await owner.text(), 'private document');
     assert.equal((await get(2, 'HR')).status, 200);
     const root = `http://127.0.0.1:${server.address().port}/uploads`;
+    assert.equal((await get(2, 'HR', `${root}/${foreignFilename}`)).status, 404);
     assert.equal((await get(1, 'Driver', `${root}/${tripFilename}`)).status, 200);
     assert.equal((await get(2, 'Driver', `${root}/${tripFilename}`)).status, 404);
     assert.equal((await get(2, 'FleetManager', `${root}/${truckFilename}`)).status, 200);

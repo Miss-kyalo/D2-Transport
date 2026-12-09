@@ -28,6 +28,56 @@ function codeHash(id, code) {
     return createHmac('sha256', jwtSecret()).update(`${id}:${code}`).digest('hex');
 }
 
+function normalizeKenyanPhone(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (digits.startsWith('254') && digits.length === 12) return `+${digits}`;
+    if (digits.startsWith('0') && digits.length === 10) return `+254${digits.slice(1)}`;
+    return null;
+}
+
+async function sendSmsCode(phoneNumber, code) {
+    const formatted = normalizeKenyanPhone(phoneNumber);
+    if (!formatted) {
+        throw new Error('Valid phone number is required for SMS MFA.');
+    }
+
+    if (!process.env.AT_API_KEY || !process.env.AT_USERNAME) {
+        if (process.env.NODE_ENV !== 'production') {
+            console.log(`[DEV-MFA][SMS] To=${formatted} Code=${code}`);
+            return;
+        }
+        throw new Error('SMS gateway is not configured.');
+    }
+
+    const url = process.env.NODE_ENV === 'production'
+        ? 'https://api.africastalking.com/version1/messaging'
+        : 'https://api.sandbox.africastalking.com/version1/messaging';
+
+    const body = new URLSearchParams({
+        username: process.env.AT_USERNAME,
+        to: formatted,
+        message: `Your Difan verification code is ${code}. Valid for 10 minutes.`
+    });
+    if (process.env.AT_SENDER_ID) {
+        body.set('from', process.env.AT_SENDER_ID);
+    }
+
+    const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+            apiKey: process.env.AT_API_KEY,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json'
+        },
+        body: body.toString()
+    });
+
+    if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`SMS delivery failed (${res.status}): ${text}`);
+    }
+}
+
 async function createSession(user, database = pool, mfaVerified = false) {
     const tenantId = user.tenant_id || 'default_tenant';
     const sessionId = randomUUID();
@@ -55,7 +105,7 @@ async function createSession(user, database = pool, mfaVerified = false) {
 }
 
 router.post('/login', loginThrottle, async (req, res) => {
-    const { username, password } = req.body || {};
+    const { username, password, channel } = req.body || {};
     if (typeof username !== 'string' || !username.trim() || username.length > 100 ||
         typeof password !== 'string' || !password || password.length > 1024) {
         return res.status(400).json({ error: 'Username and password are required.' });
@@ -75,22 +125,45 @@ router.post('/login', loginThrottle, async (req, res) => {
 
         const tenantId = user.tenant_id || 'default_tenant';
         const actorRoles = resolveRoles(req, user);
+        const emailMfaEnabled = process.env.EMAIL_MFA_ENABLED === 'true';
+        const smsMfaEnabled = process.env.SMS_MFA_ENABLED === 'true';
 
-        if (process.env.EMAIL_MFA_ENABLED === 'true' && !externalRoles.includes(user.role)) {
-            if (typeof user.email !== 'string' || !user.email.trim()) {
-                return res.status(403).json({ error: 'Contact HR to register an email address before signing in.' });
+        if ((emailMfaEnabled || smsMfaEnabled) && !externalRoles.includes(user.role)) {
+            const requestedChannel = String(channel || '').toUpperCase();
+            const activeChannel = requestedChannel === 'SMS' && smsMfaEnabled
+                ? 'SMS'
+                : emailMfaEnabled
+                    ? 'EMAIL'
+                    : 'SMS';
+
+            const destination = activeChannel === 'SMS'
+                ? normalizeKenyanPhone(user.phone_number)
+                : (typeof user.email === 'string' && user.email.trim() ? user.email.trim() : null);
+
+            if (!destination) {
+                return res.status(403).json({
+                    error: activeChannel === 'SMS'
+                        ? 'Contact HR to register a phone number before using SMS sign-in codes.'
+                        : 'Contact HR to register an email address before signing in.'
+                });
             }
+
             const challengeId = randomUUID();
             const code = String(randomInt(0, 1000000)).padStart(6, '0');
             await pool.query(
                 `INSERT INTO email_mfa_challenges (id, tenant_id, user_id, email, code_hash, expires_at)
                  VALUES ($1, $2, $3, $4, $5, NOW() + INTERVAL '10 minutes')`,
-                [challengeId, tenantId, user.id, user.email, codeHash(challengeId, code)]
+                [challengeId, tenantId, user.id, destination, codeHash(challengeId, code)]
             );
+
             try {
-                await mfaEmail.sendCode(user.email, code);
+                if (activeChannel === 'SMS') {
+                    await sendSmsCode(destination, code);
+                } else {
+                    await mfaEmail.sendCode(destination, code);
+                }
             } catch (error) {
-                console.error('MFA email delivery failed:', error.message);
+                console.error('MFA delivery failed:', error.message);
                 try {
                     await pool.query(
                         'UPDATE email_mfa_challenges SET consumed_at = NOW() WHERE id = $1 AND tenant_id = $2',
@@ -109,11 +182,11 @@ router.post('/login', loginThrottle, async (req, res) => {
                 action: 'AUTH_MFA_CHALLENGE_ISSUED',
                 entityType: 'email_mfa_challenges',
                 entityId: challengeId,
-                reason: 'Email MFA challenge sent',
-                payload: { username: user.username }
+                reason: `${activeChannel} MFA challenge sent`,
+                payload: { username: user.username, channel: activeChannel }
             });
 
-            return res.json({ mfa_required: true, challenge_id: challengeId });
+            return res.json({ mfa_required: true, challenge_id: challengeId, channel: activeChannel });
         }
 
         const session = await createSession(user);
@@ -164,7 +237,10 @@ router.post('/verify-email-code', async (req, res) => {
                AND c.tenant_id = u.tenant_id
                AND c.consumed_at IS NULL
                AND c.expires_at > NOW()
-               AND c.email = u.email
+               AND (
+                   c.email = u.email
+                   OR REGEXP_REPLACE(COALESCE(c.email, ''), '\\D', '', 'g') = RIGHT(REGEXP_REPLACE(COALESCE(u.phone_number, ''), '\\D', '', 'g'), 12)
+               )
                AND (u.onboarding_status IS NULL OR u.onboarding_status = 'Active')
              RETURNING u.id, u.tenant_id, u.username, u.role, u.company_name`,
             [challengeId]
@@ -182,7 +258,7 @@ router.post('/verify-email-code', async (req, res) => {
             action: 'AUTH_MFA_VERIFIED',
             entityType: 'auth_sessions',
             entityId: verifiedUser.id,
-            reason: 'Email MFA code verified',
+            reason: 'MFA code verified',
             payload: { challenge_id: challengeId, username: verifiedUser.username }
         });
         await client.query('COMMIT');

@@ -4,6 +4,7 @@ const express = require('express');
 process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 
 test('gate-out records a complete EIR and inspection, while enforcing release holds', async (t) => {
     const client = await pool.connect();
@@ -46,6 +47,17 @@ test('gate-out records a complete EIR and inspection, while enforcing release ho
             recorded_by integer,
             movement_details jsonb
         );
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY,
+            tenant_id text,
+            delegator_id integer,
+            delegatee_id integer,
+            scope_type text,
+            max_amount_kes numeric(14,2),
+            is_active boolean,
+            starts_at timestamp,
+            ends_at timestamp
+        );
         INSERT INTO users VALUES (1);
         INSERT INTO containers VALUES
             (1, 'MSCU5284910', '40FT', 'MSC', 'USD', 'Available', 'Sound', 'Washed_Sanitized', FALSE, FALSE, TRUE, NULL, NULL),
@@ -55,6 +67,14 @@ test('gate-out records a complete EIR and inspection, while enforcing release ho
         ALTER TABLE containers ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE container_inspections ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE container_movements ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        INSERT INTO containers (
+            id, container_number, container_type, principal_name, principal_currency,
+            status, condition_status, cleaning_status, customs_hold, kebs_hold,
+            kephis_cleared, current_trip_id, gated_out_at, tenant_id
+        ) VALUES (
+            4, 'MSCU5284999', '40FT', 'MSC', 'USD', 'Available', 'Sound',
+            'Washed_Sanitized', FALSE, FALSE, TRUE, NULL, NULL, 'other_tenant'
+        );
     `);
 
     const originalQuery = pool.query;
@@ -65,6 +85,7 @@ test('gate-out records a complete EIR and inspection, while enforcing release ho
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/depot', require('../routes/depotRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -155,4 +176,7 @@ test('gate-out records a complete EIR and inspection, while enforcing release ho
     assert.equal((await client.query('SELECT status, condition_status FROM containers WHERE id = 3')).rows[0].status, 'Hold');
     assert.equal((await client.query('SELECT count(*)::int AS count FROM container_inspections WHERE container_id = 3')).rows[0].count, 1);
     assert.equal((await client.query('SELECT count(*)::int AS count FROM container_movements WHERE container_id = 3')).rows[0].count, 0);
+
+    const crossTenant = await gateOut(4, minimumEir);
+    assert.ok([403, 404].includes(crossTenant.status));
 });

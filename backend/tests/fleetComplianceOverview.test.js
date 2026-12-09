@@ -4,6 +4,7 @@ const express = require('express');
 process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 
 test('fleet compliance overview groups documents and derives expiry states', async (t) => {
     const client = await pool.connect();
@@ -17,6 +18,11 @@ test('fleet compliance overview groups documents and derives expiry states', asy
             id serial PRIMARY KEY, truck_id integer, doc_type text, certificate_number text,
             issue_date date, expiry_date date, cloud_file_url text, is_active boolean
         );
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY, tenant_id text, delegator_id integer,
+            delegatee_id integer, scope_type text, max_amount_kes numeric(14,2),
+            is_active boolean, starts_at timestamp, ends_at timestamp
+        );
         INSERT INTO trucks VALUES (1, 'KDA 001A', 'Truck A', 30, 'Available'), (2, 'KDB 002B', 'Truck B', 25, 'Available');
         INSERT INTO truck_compliance_docs
             (truck_id, doc_type, certificate_number, issue_date, expiry_date, cloud_file_url, is_active)
@@ -25,6 +31,12 @@ test('fleet compliance overview groups documents and derives expiry states', asy
             (1, 'Inspection', 'INS-1', CURRENT_DATE - 10, CURRENT_DATE + 10, '/uploads/inspection.pdf', FALSE);
         ALTER TABLE trucks ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
         ALTER TABLE truck_compliance_docs ADD COLUMN tenant_id text NOT NULL DEFAULT 'default_tenant';
+        INSERT INTO trucks (id, plate_number, model, capacity_tons, status, tenant_id)
+        VALUES (3, 'KDC 003C', 'Truck C', 28, 'Available', 'other_tenant');
+        INSERT INTO truck_compliance_docs
+            (truck_id, doc_type, certificate_number, issue_date, expiry_date, cloud_file_url, is_active, tenant_id)
+        VALUES
+            (3, 'Insurance', 'POL-OTHER', CURRENT_DATE - 10, CURRENT_DATE + 30, '/uploads/other_tenant/policy.pdf', TRUE, 'other_tenant');
     `);
 
     const originalQuery = pool.query;
@@ -34,6 +46,7 @@ test('fleet compliance overview groups documents and derives expiry states', asy
     const token = mockSessions();
     const app = express();
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/trucks', require('../routes/truckRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));

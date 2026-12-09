@@ -15,12 +15,18 @@ const {
     verifyStatutoryReceipt
 } = require('../utils/payrollAndCutoffRules');
 
-test('multi-role union combines primary and secondary roles', () => {
-    const roles = getEffectiveRoles({
+test('multi-role union combines primary and secondary roles from array or JSON string', () => {
+    const arrayRoles = getEffectiveRoles({
         role: 'Dispatcher',
         secondary_roles: ['Accounts_Payable', 'Dispatcher']
     });
-    assert.deepEqual(roles.sort(), ['Accounts_Payable', 'Dispatcher']);
+    assert.deepEqual(arrayRoles.sort(), ['Accounts_Payable', 'Dispatcher']);
+
+    const jsonRoles = getEffectiveRoles({
+        role: 'Mechanic',
+        secondary_roles: '["GarageLead","Mechanic"]'
+    });
+    assert.deepEqual(jsonRoles.sort(), ['GarageLead', 'Mechanic']);
 });
 
 test('dispatcher and fleet manager lose revenue and fleet manager loses margin', () => {
@@ -76,6 +82,20 @@ test('mileage voucher holds release until all 3 signatures clear and flags > 200
     assert.equal(heldVoucher.total_amount_kes, 5000);
     assert.equal(heldVoucher.all_three_signed, false);
     assert.equal(heldVoucher.release_status, 'MassHeldPendingSignatures');
+
+    const clearedVoucher = evaluateMileageVoucher({
+        arrivalDate: '2026-01-10',
+        offloadDate: '2026-01-11',
+        apAdjustedDays: 2,
+        dailyRateKes: 1800,
+        dispatchedSignedAt: new Date(),
+        receiverSignedAt: new Date(),
+        apSignedAt: new Date(),
+        isMassRelease: false
+    });
+    assert.equal(clearedVoucher.all_three_signed, true);
+    assert.equal(clearedVoucher.over_2000_flag, false);
+    assert.equal(clearedVoucher.total_amount_kes, 3600);
 });
 
 test('payroll fixed math, consent gate, 13th advance cutoff, and 2-day month-end dispute cutoff', () => {
@@ -97,12 +117,22 @@ test('payroll fixed math, consent gate, 13th advance cutoff, and 2-day month-end
     });
     assert.equal(blockedAdvance.allowed, false);
 
+    const allowedAdvance = validateAdvanceRequest({
+        requestDate: '2026-01-12T10:00:00Z',
+        payslipSignedAt: new Date(),
+        consentSignedAt: new Date()
+    });
+    assert.equal(allowedAdvance.allowed, true);
+
     const lateAdvance = validateAdvanceRequest({
         requestDate: '2026-01-14T10:00:00Z',
         payslipSignedAt: new Date(),
         consentSignedAt: new Date()
     });
     assert.equal(lateAdvance.allowed, false);
+
+    const onTimeDispute = validateSalaryDispute({ disputeDate: '2026-01-31T10:00:00Z' });
+    assert.equal(onTimeDispute.within_salary_dispute_window, true);
 
     const lateDispute = validateSalaryDispute({ disputeDate: '2026-01-30T10:00:00Z' });
     assert.equal(lateDispute.within_salary_dispute_window, false);

@@ -4,7 +4,7 @@ const { comparePurchaseItems } = require('../utils/pettyCashPurchaseAudit');
 
 test('planned purchase comparison ignores item-name case and punctuation when matched', () => {
     const discrepancies = comparePurchaseItems(
-        [{ id: 1, item_name: 'Air-Valve KDK', requested_quantity: '2', expected_unit_price: '150' }],
+        [{ id: 1, item_name: 'Air-Valve KDK', requested_quantity: '2', expected_unit_price: '150.00' }],
         [{
             requested_item_id: '1',
             item_name: 'air valve kdk',
@@ -48,4 +48,16 @@ test('planned purchase comparison reports missing, substituted, quantity, price,
         'price',
         'missing'
     ]);
+});
+
+test('planned purchase comparison marks all requested items missing when no actual items are recorded', () => {
+    const discrepancies = comparePurchaseItems(
+        [
+            { id: 1, item_name: 'Oil Filter', requested_quantity: '3', expected_unit_price: '500' },
+            { id: 2, item_name: 'Fuel Hose', requested_quantity: '1', expected_unit_price: '1200' }
+        ],
+        []
+    );
+
+    assert.deepEqual(discrepancies.map((item) => item.type), ['missing', 'missing']);
 });

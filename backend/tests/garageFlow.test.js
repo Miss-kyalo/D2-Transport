@@ -3,18 +3,21 @@ const assert = require('node:assert/strict');
 
 const BASE_URL = process.env.TEST_API_URL || `http://localhost:${process.env.PORT || 5000}/api/garage`;
 const AUTH_TOKEN = process.env.TEST_AUTH_TOKEN || '';
+const TENANT_ID = process.env.TEST_TENANT_ID || '';
 const garageFlowTest = AUTH_TOKEN ? test : test.skip;
 
-async function api(path, { method = 'GET', body = null } = {}) {
+async function api(path, { method = 'GET', body = null, tenantId = TENANT_ID } = {}) {
   const res = await fetch(`${BASE_URL}${path}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
       ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}),
+      ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  const data = await res.json();
+  const rawText = await res.text();
+  const data = rawText ? JSON.parse(rawText) : {};
   return { status: res.status, data };
 }
 

@@ -52,6 +52,17 @@ test('security middleware permits configured origins and sets standard response 
     assert.equal(allowed.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(allowed.headers.get('x-frame-options'), 'DENY');
     assert.equal(allowed.headers.get('x-powered-by'), null);
+
+    const preflight = await fetch(url, {
+        method: 'OPTIONS',
+        headers: {
+            origin: 'https://staff.example.com',
+            'access-control-request-method': 'GET',
+            'access-control-request-headers': 'authorization,content-type,x-tenant-id'
+        }
+    });
+    assert.match(String(preflight.headers.get('access-control-allow-headers') || '').toLowerCase(), /x-tenant-id/);
+
     const denied = await fetch(url, { headers: { origin: 'https://attacker.example' } });
     assert.equal(denied.headers.get('access-control-allow-origin'), null);
 });

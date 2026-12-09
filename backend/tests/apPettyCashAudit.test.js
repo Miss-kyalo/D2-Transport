@@ -4,8 +4,9 @@ const express = require('express');
 process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 
-test('AP petty cash audit enforces roles, eTIMS verification, and single AP linking', async (t) => {
+test('AP petty cash audit enforces roles, eTIMS verification, single AP linking, and tenant isolation', async (t) => {
     const client = await pool.connect();
     const releaseClient = client.release.bind(client);
     client.release = () => {};
@@ -35,6 +36,17 @@ test('AP petty cash audit enforces roles, eTIMS verification, and single AP link
             currency varchar(10), bill_amount numeric(14,2), amount_paid numeric(14,2),
             status varchar(25), created_by integer
         );
+        CREATE TEMP TABLE ooo_delegations (
+            id serial PRIMARY KEY, tenant_id text, delegator_id integer,
+            delegatee_id integer, scope_type text, max_amount_kes numeric(14,2),
+            is_active boolean, starts_at timestamp, ends_at timestamp
+        );
+        CREATE TEMP TABLE immutable_audit_logs (
+            id bigserial PRIMARY KEY, tenant_id text, actor_id integer,
+            actor_roles jsonb, action text, entity_type text,
+            entity_id text, reason text, payload jsonb,
+            created_at timestamp DEFAULT CURRENT_TIMESTAMP
+        );
         INSERT INTO users (id, name) VALUES (1, 'Requester'), (2, 'Auditor');
         INSERT INTO petty_cash_vouchers
             (id, voucher_no, requested_by, status, amount_requested, amount_disbursed, actual_spent,
@@ -63,6 +75,7 @@ test('AP petty cash audit enforces roles, eTIMS verification, and single AP link
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/ap-audit', require('../routes/apPettyCashAuditRoutes'));
     const server = await new Promise((resolve) => {
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
@@ -76,10 +89,14 @@ test('AP petty cash audit enforces roles, eTIMS verification, and single AP link
         await pool.end();
     });
 
-    async function call(path, role = 'Accounts_Payable', method = 'GET', body) {
+    async function call(path, role = 'Accounts_Payable', method = 'GET', body, tenantId = 'default_tenant') {
         const response = await fetch(`http://127.0.0.1:${server.address().port}/ap-audit${path}`, {
             method,
-            headers: { authorization: `Bearer ${token(2, role)}`, 'content-type': 'application/json' },
+            headers: {
+                authorization: `Bearer ${token(2, role, role, { tenant_id: tenantId })}`,
+                'x-tenant-id': tenantId,
+                'content-type': 'application/json'
+            },
             body: body === undefined ? undefined : JSON.stringify(body)
         });
         return { status: response.status, data: await response.json() };
@@ -91,6 +108,11 @@ test('AP petty cash audit enforces roles, eTIMS verification, and single AP link
     const listing = await call('/reconciled-petty-cash');
     assert.equal(listing.status, 200);
     assert.equal(listing.data.total, 3);
+
+    const otherTenantListing = await call('/reconciled-petty-cash', 'Accounts_Payable', 'GET', undefined, 'other_tenant');
+    assert.equal(otherTenantListing.status, 200);
+    assert.equal(otherTenantListing.data.total, 0);
+
     assert.equal((await call('/reconciled-petty-cash/1/review', 'Accounts_Payable', 'PATCH', {
         ap_audit_status: 'Discrepancy Flagged'
     })).status, 400);

@@ -31,7 +31,10 @@ const migrations = [
     ['024_indexes_and_close_checks.sql', 'Ecosystem indexes and close checks'],
     ['023_full_combined_ecosystem.sql', 'Combined ecosystem roles, tenant fields, tables, and indexes'],
     ['025_trip_incident_tenant_isolation.sql', 'Tenant isolation for trip legs and incidents'],
-    ['026_operational_tenant_alignment.sql', 'Tenant alignment and audit-log immutability']
+    ['026_operational_tenant_alignment.sql', 'Tenant alignment and audit-log immutability'],
+    ['027_two_factor_auth.sql', 'Two-factor authentication'],
+    ['030_fuel_statements_reconciliation.sql', 'Fuel statements and AI reconciliation'],
+    ['030_fuel_statements_reconciliation.sql', 'Fuel statements and AI reconciliation']
 ];
 
 const knownHistoricalChecksumDrift = new Map([

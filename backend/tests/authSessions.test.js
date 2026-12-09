@@ -23,6 +23,12 @@ test('login sessions use current account permissions and logout revokes the toke
         CREATE TEMP TABLE login_attempt_windows (
             key_hash text PRIMARY KEY, started_at timestamptz DEFAULT now(), attempts integer NOT NULL
         );
+        CREATE TEMP TABLE immutable_audit_logs (
+            id bigserial PRIMARY KEY, tenant_id text, actor_id integer,
+            actor_roles jsonb, action text, entity_type text,
+            entity_id text, reason text, payload jsonb,
+            created_at timestamptz DEFAULT now()
+        );
     `);
     await client.query(
         'INSERT INTO users (id, username, password_hash, role, company_name, onboarding_status) VALUES (1, $1, $2, $3, NULL, $4)',
@@ -39,6 +45,8 @@ test('login sessions use current account permissions and logout revokes the toke
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
     });
     t.after(async () => {
+        delete process.env.EMAIL_MFA_ENABLED;
+        delete process.env.SMS_MFA_ENABLED;
         await new Promise((resolve) => server.close(resolve));
         pool.query = originalQuery;
         client.release();

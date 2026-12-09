@@ -5,9 +5,17 @@ const CHAR_MAP = {
 };
 
 function validateIso6346(containerNumber) {
-    const clean = String(containerNumber || '').trim().toUpperCase();
+    const raw = typeof containerNumber === 'string' || typeof containerNumber === 'number'
+        ? String(containerNumber)
+        : '';
+    const clean = raw.trim().toUpperCase();
     if (!/^[A-Z]{4}\d{7}$/.test(clean)) {
-        return { valid: false, normalized: clean, reason: 'Format must be 4 letters followed by 7 digits (ISO 6346).' };
+        return {
+            valid: false,
+            normalized: clean,
+            expectedCheckDigit: null,
+            reason: 'Format must be 4 letters followed by 7 digits (ISO 6346).'
+        };
     }
 
     let sum = 0;
@@ -29,21 +37,22 @@ function validateIso6346(containerNumber) {
     };
 }
 
-function evaluateReleaseEligibility(container, options = {}) {
-    const { requireSanitized = false, requireKephis = false } = options;
+function evaluateReleaseEligibility(container = {}, options = {}) {
+    const safeContainer = container && typeof container === 'object' ? container : {};
+    const { requireSanitized = false, requireKephis = false } = options || {};
     const blockers = [];
 
-    if (container.customs_hold) blockers.push('Active KRA Customs hold on container.');
-    if (container.kebs_hold) blockers.push('Active KEBS conformity/detention hold on container.');
-    if (container.condition_status === 'Damaged') blockers.push('Container marked Damaged (IICL repair / QC required).');
+    if (safeContainer.customs_hold) blockers.push('Active KRA Customs hold on container.');
+    if (safeContainer.kebs_hold) blockers.push('Active KEBS conformity/detention hold on container.');
+    if (safeContainer.condition_status === 'Damaged') blockers.push('Container marked Damaged (IICL repair / QC required).');
 
-    if (!['Swept_Clean', 'Washed_Sanitized', 'Fumigated'].includes(container.cleaning_status)) {
+    if (!['Swept_Clean', 'Washed_Sanitized', 'Fumigated'].includes(safeContainer.cleaning_status)) {
         blockers.push('Container has not completed sweeping/cleaning.');
     }
-    if (requireSanitized && !['Washed_Sanitized', 'Fumigated'].includes(container.cleaning_status)) {
+    if (requireSanitized && !['Washed_Sanitized', 'Fumigated'].includes(safeContainer.cleaning_status)) {
         blockers.push('Washed/Sanitized or Fumigated status required before release.');
     }
-    if (requireKephis && !container.kephis_cleared) {
+    if (requireKephis && !safeContainer.kephis_cleared) {
         blockers.push('KEPHIS phytosanitary/biosecurity clearance required before release.');
     }
 

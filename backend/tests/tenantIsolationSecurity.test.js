@@ -301,12 +301,13 @@ test('public reviews cannot select another tenant with a query parameter', async
     assert.equal(request.values, undefined);
 });
 
-test('fuel reconciliation checks the LPO stored month rather than request month', async (t) => {
+test('fuel reconciliation checks the LPO stored month rather than request month and allows unlocked periods', async (t) => {
     const originalQuery = pool.query;
     const lockChecks = [];
+    let lockStatus = 'Locked';
     pool.query = async (sql, values) => {
         lockChecks.push({ sql, values });
-        return { rows: [{ status: 'Locked' }] };
+        return lockStatus ? { rows: [{ status: lockStatus }] } : { rows: [] };
     };
     t.after(() => {
         pool.query = originalQuery;
@@ -322,7 +323,7 @@ test('fuel reconciliation checks the LPO stored month rather than request month'
         userRoles: ['Accounts_Payable'],
         body: { period_month: '2026-01' }
     };
-    const res = {
+    const makeRes = () => ({
         statusCode: 200,
         status(code) {
             this.statusCode = code;
@@ -332,16 +333,25 @@ test('fuel reconciliation checks the LPO stored month rather than request month'
             this.body = body;
             return this;
         }
-    };
-    let nextCalled = false;
-
-    await middleware(req, res, () => {
-        nextCalled = true;
     });
 
-    assert.equal(res.statusCode, 423);
+    const lockedRes = makeRes();
+    let lockedNextCalled = false;
+    await middleware(req, lockedRes, () => {
+        lockedNextCalled = true;
+    });
+    assert.equal(lockedRes.statusCode, 423);
     assert.deepEqual(lockChecks[0].values, ['tenant-a', '2025-12']);
-    assert.equal(nextCalled, false);
+    assert.equal(lockedNextCalled, false);
+
+    lockStatus = null;
+    const openRes = makeRes();
+    let openNextCalled = false;
+    await middleware(req, openRes, () => {
+        openNextCalled = true;
+    });
+    assert.equal(openRes.statusCode, 200);
+    assert.equal(openNextCalled, true);
 });
 
 test('period guard extracts a month from legacy write dates', () => {

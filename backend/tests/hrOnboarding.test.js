@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const { mockSessions } = require('./helpers/auth');
 const pool = require('../config/db');
+const { attachDomainContext } = require('../middleware/domainAccessMiddleware');
 
 test('HR onboarding inserts aligned fields, normalizes identity, and enforces password/role policy', async (t) => {
     process.env.JWT_SECRET = 'test-secret-for-isolated-authentication-tests';
@@ -35,6 +36,7 @@ test('HR onboarding inserts aligned fields, normalizes identity, and enforces pa
     const app = express();
     app.use(express.json());
     app.use(require('../middleware/authMiddleware').verifyToken);
+    app.use(attachDomainContext);
     app.use('/hr', require('../routes/hrRoutes'));
     app.use('/hr', require('../routes/hrpayrollRoutes'));
     const server = await new Promise((resolve) => {
@@ -63,6 +65,7 @@ test('HR onboarding inserts aligned fields, normalizes identity, and enforces pa
     assert.equal(inserts.length, 1);
     assert.equal(inserts[0].values.length, 11);
     assert.equal([...inserts[0].sql.matchAll(/\$\d+/g)].length, 11);
+    assert.equal(inserts[0].values[0], 'default_tenant');
     assert.equal(inserts[0].values[4], 'PayrollAccountant');
     assert.equal(inserts[0].values[7], 'Pending_HR');
 

@@ -26,6 +26,12 @@ test('staff email MFA issues a session only once after a valid code', async (t) 
             id uuid PRIMARY KEY, tenant_id text, user_id integer, email text, code_hash text, expires_at timestamptz,
             attempts integer DEFAULT 0, consumed_at timestamptz
         );
+        CREATE TEMP TABLE immutable_audit_logs (
+            id bigserial PRIMARY KEY, tenant_id text, actor_id integer,
+            actor_roles jsonb, action text, entity_type text,
+            entity_id text, reason text, payload jsonb,
+            created_at timestamptz DEFAULT now()
+        );
     `);
     await client.query(
         'INSERT INTO users (id, username, email, password_hash, role, company_name, onboarding_status) VALUES (1,$1,$2,$3,$4,NULL,$5)',
@@ -46,6 +52,7 @@ test('staff email MFA issues a session only once after a valid code', async (t) 
         const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
     });
     t.after(async () => {
+        delete process.env.EMAIL_MFA_ENABLED;
         await new Promise((resolve) => server.close(resolve));
         mailer.sendCode = originalSend;
         pool.query = originalQuery;

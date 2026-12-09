@@ -1,7 +1,12 @@
 const pool = require('../config/db');
 
 function resolveTenantId(req) {
-    return req.user?.tenant_id || 'default_tenant';
+    if (req.user?.tenant_id) return req.user.tenant_id;
+    const requestedTenantId = req.get?.('x-tenant-id') || req.headers?.['x-tenant-id'];
+    if (typeof requestedTenantId === 'string' && requestedTenantId.trim()) {
+        return requestedTenantId.trim();
+    }
+    return 'default_tenant';
 }
 
 function parseSecondaryRoles(raw) {
@@ -29,14 +34,18 @@ function getEffectiveRoles(user) {
 
 async function attachDomainContext(req, res, next) {
     try {
-        const tenantId = resolveTenantId(req);
         const requestedTenantId = req.get?.('x-tenant-id') || req.headers?.['x-tenant-id'];
-        if (req.user && requestedTenantId && requestedTenantId !== tenantId) {
+        if (req.user?.tenant_id && requestedTenantId && requestedTenantId.trim() !== req.user.tenant_id) {
             return res.status(403).json({ error: 'Tenant context does not match the authenticated account.' });
         }
+
+        const tenantId = resolveTenantId(req);
         req.tenantId = tenantId;
 
         if (!req.user) {
+            req.userRoles = [];
+            req.isAuditor = false;
+            req.activeDelegations = [];
             return next();
         }
 
@@ -127,6 +136,9 @@ function stripRestrictedFinanceFields(payload, roles = []) {
             delete copy.net_pay;
             delete copy.gross_pay;
             delete copy.statutory_deductions;
+            delete copy.statutory_paid_kes;
+            delete copy.statutory_remitted_kes;
+            delete copy.paid_statutory_kes;
         }
 
         for (const key of Object.keys(copy)) {
